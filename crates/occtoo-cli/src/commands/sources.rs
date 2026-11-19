@@ -16,6 +16,7 @@ use super::auth;
 use crate::Endpoints;
 
 const PICK_LIMIT: usize = 500;
+const PICK_ROWS: usize = 15;
 const PROPERTY_LIMIT: usize = 1000;
 
 #[derive(Subcommand)]
@@ -308,6 +309,7 @@ fn pick(sources: &[Source]) -> Result<&Source> {
     let index = cliclack::select("Sources (type to filter)")
         .items(&items)
         .filter_mode()
+        .max_rows(PICK_ROWS)
         .interact()?;
     sources
         .get(index)
