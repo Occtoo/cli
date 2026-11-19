@@ -19,8 +19,10 @@ clap_complete.workspace = true
 cliclack.workspace = true
 keyring.workspace = true
 open.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["rt", "macros"] }
+comfy-table.workspace = true
 
 [dev-dependencies]
 httpmock.workspace = true

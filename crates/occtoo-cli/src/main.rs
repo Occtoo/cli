@@ -1,7 +1,10 @@
 mod commands {
     pub mod auth;
+    pub mod sources;
 }
 mod credentials;
+
+use std::process::ExitCode;
 
 use anyhow::Result;
 use clap::{Args, CommandFactory, Parser, Subcommand};
@@ -42,18 +45,39 @@ enum Command {
     /// Sign in, sign out and check credentials
     #[command(subcommand)]
     Auth(commands::auth::AuthCommand),
+    /// Create, change and look at sources
+    #[command(subcommand)]
+    Sources(commands::sources::SourcesCommand),
     /// Print a shell completion script
     Completions { shell: Shell },
 }
 
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<()> {
-    let cli = Cli::parse();
+async fn main() -> ExitCode {
+    match run(Cli::parse()).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) if is_cancelled(&error) => ExitCode::from(130),
+        Err(error) => {
+            eprintln!("Error: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Auth(command) => commands::auth::run(command, &cli.endpoints).await,
+        Command::Sources(command) => commands::sources::run(command, &cli.endpoints).await,
         Command::Completions { shell } => {
             clap_complete::generate(shell, &mut Cli::command(), "occtoo", &mut std::io::stdout());
             Ok(())
         }
     }
+}
+
+/// Whether the user backed out of a prompt with Esc or Ctrl-C.
+fn is_cancelled(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|error| error.kind() == std::io::ErrorKind::Interrupted)
 }
