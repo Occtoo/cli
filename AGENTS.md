@@ -1,0 +1,112 @@
+# Occtoo CLI
+
+Rust CLI for the Occtoo platform. One crate, one binary: `occtoo`. These rules apply to people and
+coding agents alike.
+
+## Principles (important)
+
+- Make the smallest change that reaches the goal. No new layers, flags, types or abstractions unasked.
+- Keep code simple and obvious: a reader new to Rust should follow it top to bottom. No trait with one
+  implementation, no generic with one type, no builder for a small struct, no function that only
+  forwards to another, no macros beyond `derive`.
+- Before adding a command, read a sibling command and copy its shape.
+- A new dependency needs a reason that a few lines of `std` cannot meet.
+- Fix the reported error at the layer that owns it, not the code next to it.
+
+## Layout
+
+- `src/main.rs`: argument definitions (clap) and dispatch. No logic.
+- `src/commands/<noun>.rs`: one file per command noun (`occtoo <noun> <verb>`). The only place that
+  talks to the terminal.
+- `src/auth.rs`: credential resolution, token flows, token storage.
+- `src/api.rs`: HTTP client for the Occtoo API.
+- `tests/`: tests that run the built binary.
+
+## Commands
+
+```bash
+cargo run -- <args>                          # run the CLI
+cargo fmt
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+## Functional style
+
+- Immutable by default. `let mut` only for a loop counter or accumulator that an iterator chain
+  cannot express. Transform by returning a new value, never through a `&mut` parameter.
+- Pure core, effects at the edge. A function either decides (builds a request, parses a response,
+  picks a credential, formats output) or performs I/O (network, keychain, environment, clock,
+  terminal), never both. Pure functions take what they need as arguments: the caller reads the
+  environment variable or the clock and passes the value in.
+- Chains are the pipe: iterator adapters, `Option` / `Result` combinators and postfix `.await?` read
+  top to bottom, one step per line. Name an intermediate value only when the name adds meaning.
+- Iterators over loops for transforms. Use a loop when the body is a side effect or an `.await`.
+- `match`, `if let` and `let ... else` over if/else ladders. An enum over a boolean or string for
+  anything with more than two states. Make invalid states unrepresentable instead of validating later.
+- No shared mutable state: no `static mut`, no `Arc<Mutex<_>>`, no interior mutability.
+
+## Errors
+
+- An expected failure (network, auth, validation, missing file) returns `Result`. Propagate with `?`
+  and add `.context("what was being attempted")` at the point where that context is known.
+- `anyhow::Result` in command code. A typed error enum only where a caller branches on the kind.
+- No `unwrap`, `expect`, `panic!` or indexing that can panic outside tests. `Option` for absence,
+  never a sentinel value.
+- Never discard an error. A best-effort step (for example a cache write) says so in a comment.
+- No `unsafe`.
+
+## CLI behaviour
+
+- Data goes to stdout, everything for humans (prompts, spinners, progress, errors) to stderr, so
+  output pipes cleanly.
+- Every command works without a terminal. Never prompt when stdin is not a TTY: fail with a message
+  that names the flag or environment variable to set.
+- Flags are `--kebab-case`. Environment variables are `OCCTOO_*`.
+- Error messages say what failed and what to do next, and include the trace id of the failed request.
+
+## Secrets
+
+- Secrets are never command-line flags (they leak into shell history and process lists). They come
+  from environment variables, stdin or the OS keychain.
+- Never print or log a secret or token. A type that holds one does not derive `Debug`.
+- No secrets in code, tests or fixtures.
+
+## Occtoo API
+
+- Base URL `https://api.occtoo.com`. OpenAPI contracts: `/openapi/{configuration,events,ingest,assets,media}.json`.
+- A request carries either `x-api-key: <key>` or `Authorization: Bearer <token>`. Tokens come from
+  `https://auth.occtoo.com` (OAuth 2.0: device flow for people, client credentials for applications).
+- Every request sends `User-Agent: occtoo-cli/<version> (<os>; <arch>)` and a W3C `traceparent` header.
+
+## Comments and formatting
+
+- `rustfmt` defaults decide formatting. Do not hand-format around it.
+- A `///` doc comment on a public item says what it does. No comments that narrate the code or
+  explain why a change was made; that goes in the commit body.
+
+## Tests
+
+- A bug is reproduced by a failing test before the fix. If a test is not practical, reproduce it
+  another way, say how, and say that no test covers it.
+- Pure logic: unit tests in the same file (`#[cfg(test)] mod tests`).
+- Behaviour that crosses the process boundary (arguments, exit codes, HTTP): a test in `tests/` that
+  runs the binary against a local mock server. One of those beats several unit tests.
+- Do not write obvious tests for the sake of having tests.
+- Name tests `function_scenario_outcome`, one case per test.
+
+## Done means
+
+`cargo fmt`, `cargo clippy --all-targets -- -D warnings` and `cargo test` pass. If you could not run
+them, say so plainly.
+
+## Git and pull requests
+
+- Conventional Commits with an area scope, for commits and PR titles: `feat(auth): ...`. Only the
+  standard types (`feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `build`, `ci`, `chore`, `style`),
+  because versions and release notes are computed from them. `!` marks a breaking change. Renaming or
+  removing a command, flag, environment variable or JSON output field is a breaking change.
+- Branches: `feat/<short-slug>`. `main` is protected; changes land through pull requests.
+- PR descriptions cover the net change against `main`, never the branch history: what changed and
+  why, what existing users will notice, and how to test (the commands to run, with expected output).
+- No AI or tool attribution lines in commits or pull requests.
