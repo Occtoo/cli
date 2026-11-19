@@ -35,7 +35,7 @@ occtoo auth logout    # remove the stored session
 ```bash
 occtoo sources list                     # in a terminal: type to filter, Enter shows the source
 occtoo sources list --name chair --type media --output json
-occtoo sources show products            # the source and its properties
+occtoo sources show products            # the source and its properties; long lists are searchable
 occtoo sources create                   # answer prompts
 occtoo sources edit products            # answer prompts, current values filled in
 ```

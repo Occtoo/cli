@@ -39,7 +39,7 @@ pub enum SourcesCommand {
         #[arg(long, short, value_enum)]
         output: Option<Output>,
     },
-    /// Show a source and its properties
+    /// Show a source and its properties. In a terminal a long property list is searchable
     Show {
         /// Source id. Left out in a terminal, you pick from a list
         id: Option<String>,
@@ -329,6 +329,10 @@ async fn print_details(client: &Client, source: &Source, output: Option<Output>)
             source,
             properties: &properties,
         }),
+        None if properties.len() > PICK_ROWS && can_prompt() && std::io::stdout().is_terminal() => {
+            println!("{}", details_table(source));
+            browse_properties(&properties)
+        }
         _ => {
             println!("{}", details_table(source));
             if !properties.is_empty() {
@@ -337,6 +341,60 @@ async fn print_details(client: &Client, source: &Source, output: Option<Output>)
             Ok(())
         }
     }
+}
+
+/// Lets the user search a long property list and look at one property at a time, until Esc.
+fn browse_properties(properties: &[SourceProperty]) -> Result<()> {
+    let items = property_items(properties);
+    let title = format!(
+        "{} properties (type to filter, Enter for details, Esc to leave)",
+        properties.len()
+    );
+    loop {
+        let picked = cliclack::select(&title)
+            .items(&items)
+            .filter_mode()
+            .max_rows(PICK_ROWS)
+            .interact();
+        match picked {
+            Ok(index) => {
+                if let Some(property) = properties.get(index) {
+                    println!("{}", property_table(property));
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => return Ok(()),
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+/// One picker row per property: id, name and type in aligned columns, so all three can be
+/// searched.
+fn property_items(properties: &[SourceProperty]) -> Vec<(usize, String, String)> {
+    let width = |text: fn(&SourceProperty) -> &str| {
+        properties
+            .iter()
+            .map(|property| text(property).chars().count())
+            .max()
+            .unwrap_or_default()
+    };
+    let (id_width, name_width) = (width(|p| &p.id), width(|p| &p.display_name));
+    properties
+        .iter()
+        .enumerate()
+        .map(|(index, property)| {
+            (
+                index,
+                format!(
+                    "{:<id_width$}  {:<name_width$}  {}",
+                    property.id,
+                    property.display_name,
+                    property.kind.as_deref().unwrap_or("untyped"),
+                ),
+                property.state.clone(),
+            )
+        })
+        .collect()
 }
 
 fn print_source(source: &Source, output: Option<Output>) -> Result<()> {
@@ -410,6 +468,24 @@ fn properties_table(properties: &[SourceProperty]) -> Table {
     table
 }
 
+fn property_table(property: &SourceProperty) -> Table {
+    let mut table = table(&["Property", &property.id]);
+    table.add_rows([
+        vec!["Name".to_owned(), property.display_name.clone()],
+        vec![
+            "Description".to_owned(),
+            property.description.clone().unwrap_or_default(),
+        ],
+        vec!["Type".to_owned(), property.kind.clone().unwrap_or_default()],
+        vec![
+            "Delimiter".to_owned(),
+            property.delimiter.clone().unwrap_or_default(),
+        ],
+        vec!["State".to_owned(), property.state.clone()],
+    ]);
+    table
+}
+
 // ponytail: cuts an RFC 3339 timestamp to minutes and assumes it is UTC, which is what the API
 // returns. Parse it with a date library if timestamps with other offsets ever appear.
 fn short_time(timestamp: &str) -> String {
@@ -453,6 +529,24 @@ mod tests {
         );
         assert_eq!(changes.description.as_deref(), Some(""));
         assert!(changes.name.is_none());
+    }
+
+    #[test]
+    fn property_items_pads_id_and_name_to_aligned_columns() {
+        let property = |id: &str, name: &str, kind: Option<&str>| SourceProperty {
+            id: id.to_owned(),
+            display_name: name.to_owned(),
+            description: None,
+            kind: kind.map(str::to_owned),
+            delimiter: None,
+            state: "Active".to_owned(),
+        };
+        let items = property_items(&[
+            property("sku", "Sku", Some("Text")),
+            property("price", "List price", None),
+        ]);
+        assert_eq!(items[0].1, "sku    Sku         Text");
+        assert_eq!(items[1].1, "price  List price  untyped");
     }
 
     #[test]
