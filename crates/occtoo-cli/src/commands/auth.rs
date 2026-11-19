@@ -1,10 +1,11 @@
 use anyhow::{Result, bail};
 use clap::Subcommand;
-use reqwest::{Client, Method};
+use occtoo::{Authority, Client};
 
 use crate::Endpoints;
-use crate::api::{self, Api};
-use crate::auth::{self, Source};
+use crate::credentials::{self, CLIENT_ID, Source};
+
+const PRODUCT: &str = concat!("occtoo-cli/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Subcommand)]
 pub enum AuthCommand {
@@ -17,17 +18,17 @@ pub enum AuthCommand {
 }
 
 pub async fn run(command: AuthCommand, endpoints: &Endpoints) -> Result<()> {
-    let http = api::http_client()?;
     match command {
-        AuthCommand::Login => login(&http, &endpoints.auth_url).await,
+        AuthCommand::Login => login(endpoints).await,
         AuthCommand::Logout => logout(),
-        AuthCommand::Status => status(http, endpoints).await,
+        AuthCommand::Status => status(endpoints).await,
     }
 }
 
-async fn login(http: &Client, auth_url: &str) -> Result<()> {
+async fn login(endpoints: &Endpoints) -> Result<()> {
+    let authority = Authority::new(occtoo::http_client(PRODUCT)?, endpoints.auth_url.clone());
     cliclack::intro("Sign in to Occtoo")?;
-    let code = auth::start_device_login(http, auth_url).await?;
+    let code = authority.start_device_login(CLIENT_ID).await?;
     let url = code
         .verification_uri_complete
         .as_deref()
@@ -40,21 +41,22 @@ async fn login(http: &Client, auth_url: &str) -> Result<()> {
     let _ = open::that_detached(url);
     let spinner = cliclack::spinner();
     spinner.start("Waiting for confirmation");
-    match auth::finish_device_login(http, auth_url, &code).await {
-        Ok(_) => {
+    match authority.finish_device_login(CLIENT_ID, &code).await {
+        Ok(session) => {
             spinner.stop("Confirmed");
+            credentials::save_session(&session)?;
             cliclack::outro("Signed in")?;
             Ok(())
         }
         Err(error) => {
             spinner.error("Sign-in failed");
-            Err(error)
+            Err(error.into())
         }
     }
 }
 
 fn logout() -> Result<()> {
-    let message = if auth::delete_session()? {
+    let message = if credentials::delete_session()? {
         "Signed out"
     } else {
         "No stored session"
@@ -63,21 +65,23 @@ fn logout() -> Result<()> {
     Ok(())
 }
 
-async fn status(http: Client, endpoints: &Endpoints) -> Result<()> {
-    let source = auth::source(
+async fn status(endpoints: &Endpoints) -> Result<()> {
+    let http = occtoo::http_client(PRODUCT)?;
+    let authority = Authority::new(http.clone(), endpoints.auth_url.clone());
+    let source = credentials::source(
         env("OCCTOO_CLIENT_ID"),
         env("OCCTOO_CLIENT_SECRET"),
         env("OCCTOO_API_KEY"),
     )?;
     let description = describe(&source);
-    let Some(credential) = auth::credential(&http, &endpoints.auth_url, source).await? else {
+    let Some(credential) = credentials::resolve(&authority, source).await? else {
         bail!(
             "not signed in: run `occtoo auth login`, or set OCCTOO_API_KEY, \
              or set OCCTOO_CLIENT_ID and OCCTOO_CLIENT_SECRET"
         );
     };
-    let api = Api::new(http, endpoints.api_url.clone(), credential);
-    api.send(api.request(Method::GET, "/v1/sources?limit=1"))
+    Client::new(http, endpoints.api_url.clone(), credential)
+        .get("/v1/sources?limit=1")
         .await?;
     println!("Authenticated {description}");
     Ok(())

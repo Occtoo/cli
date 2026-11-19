@@ -1,7 +1,7 @@
 # Occtoo CLI
 
-Rust CLI for the Occtoo platform. One crate, one binary: `occtoo`. These rules apply to people and
-coding agents alike.
+Rust CLI for the Occtoo platform, built on a client library that lives in the same workspace. These
+rules apply to people and coding agents alike.
 
 ## Principles (important)
 
@@ -10,17 +10,29 @@ coding agents alike.
   implementation, no generic with one type, no builder for a small struct, no function that only
   forwards to another, no macros beyond `derive`.
 - Before adding a command, read a sibling command and copy its shape.
-- A new dependency needs a reason that a few lines of `std` cannot meet.
+- A new dependency needs a reason that a few lines of `std` cannot meet. Dependency versions live
+  only in the root `Cargo.toml` (`[workspace.dependencies]`), never in a crate's own manifest.
 - Fix the reported error at the layer that owns it, not the code next to it.
 
 ## Layout
 
-- `src/main.rs`: argument definitions (clap) and dispatch. No logic.
-- `src/commands/<noun>.rs`: one file per command noun (`occtoo <noun> <verb>`). The only place that
-  talks to the terminal.
-- `src/auth.rs`: credential resolution, token flows, token storage.
-- `src/api.rs`: HTTP client for the Occtoo API.
-- `tests/`: tests that run the built binary.
+Two crates under `crates/`:
+
+- `occtoo`: the client library. It talks to Occtoo over HTTP and nothing else: no terminal, no
+  environment variables, no keychain, no files. Not published yet (`publish = false`), so its API
+  may still change freely.
+  - `src/auth.rs`: the sign-in service (device flow, client credentials, refresh).
+  - `src/client.rs`: authenticated HTTP client for the API.
+  - `src/error.rs`: the one error type.
+- `occtoo-cli`: the `occtoo` binary. Everything about the user's machine lives here.
+  - `src/main.rs`: argument definitions (clap) and dispatch. No logic.
+  - `src/commands/<noun>.rs`: one file per command noun (`occtoo <noun> <verb>`). The only place
+    that talks to the terminal.
+  - `src/credentials.rs`: where the credential comes from, and the session in the OS keychain.
+- `crates/<crate>/tests/`: tests that cross the process or HTTP boundary.
+
+A feature that calls the Occtoo API goes into the library first, then the CLI calls it. The CLI
+never builds an HTTP request itself.
 
 ## Commands
 
@@ -50,7 +62,9 @@ cargo test
 
 - An expected failure (network, auth, validation, missing file) returns `Result`. Propagate with `?`
   and add `.context("what was being attempted")` at the point where that context is known.
-- `anyhow::Result` in command code. A typed error enum only where a caller branches on the kind.
+- The library returns `Result<T, occtoo::Error>`: one enum, one variant per kind of failure a caller
+  can act on. No `anyhow` in the library. Add a variant only when a caller needs to tell it apart.
+- The CLI uses `anyhow::Result`, and matches on `occtoo::Error` where it reacts to a specific kind.
 - No `unwrap`, `expect`, `panic!` or indexing that can panic outside tests. `Option` for absence,
   never a sentinel value.
 - Never discard an error. A best-effort step (for example a cache write) says so in a comment.
@@ -82,16 +96,18 @@ cargo test
 ## Comments and formatting
 
 - `rustfmt` defaults decide formatting. Do not hand-format around it.
-- A `///` doc comment on a public item says what it does. No comments that narrate the code or
-  explain why a change was made; that goes in the commit body.
+- A `///` doc comment on a public item says what it does. In the library this is enforced
+  (`missing_docs`). No comments that narrate the code or explain why a change was made; that goes
+  in the commit body.
 
 ## Tests
 
 - A bug is reproduced by a failing test before the fix. If a test is not practical, reproduce it
   another way, say how, and say that no test covers it.
 - Pure logic: unit tests in the same file (`#[cfg(test)] mod tests`).
-- Behaviour that crosses the process boundary (arguments, exit codes, HTTP): a test in `tests/` that
-  runs the binary against a local mock server. One of those beats several unit tests.
+- Behaviour that crosses a boundary: a test in the crate's `tests/` against a local mock server. The
+  library is tested through its public API, the CLI by running the binary (arguments, exit codes,
+  output). One of those beats several unit tests.
 - Do not write obvious tests for the sake of having tests.
 - Name tests `function_scenario_outcome`, one case per test.
 

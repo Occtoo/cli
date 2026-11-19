@@ -1567,6 +1567,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "occtoo"
+version = "0.1.0"
+dependencies = [
+ "fastrand",
+ "httpmock",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "occtoo-cli"
 version = "0.1.0"
 dependencies = [
@@ -1574,12 +1587,10 @@ dependencies = [
  "clap",
  "clap_complete",
  "cliclack",
- "fastrand",
  "httpmock",
  "keyring",
+ "occtoo",
  "open",
- "reqwest",
- "serde",
  "serde_json",
  "tokio",
 ]
