@@ -5,8 +5,11 @@ Official command-line interface for [Occtoo](https://occtoo.com).
 ## Build from source
 
 ```bash
-cargo install --path .
+cargo install --path crates/occtoo-cli
 ```
+
+The repository is a Cargo workspace: `crates/occtoo` is the Rust client library for the Occtoo API,
+and `crates/occtoo-cli` is the `occtoo` binary built on it. The library is not published yet.
 
 ## Authentication
 

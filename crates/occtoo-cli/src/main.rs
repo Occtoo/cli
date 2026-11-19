@@ -1,8 +1,7 @@
-mod api;
-mod auth;
 mod commands {
     pub mod auth;
 }
+mod credentials;
 
 use anyhow::Result;
 use clap::{Args, CommandFactory, Parser, Subcommand};
@@ -23,7 +22,7 @@ pub struct Endpoints {
     #[arg(
         long,
         env = "OCCTOO_API_URL",
-        default_value = "https://api.occtoo.com",
+        default_value = occtoo::API_URL,
         global = true,
         hide = true
     )]
@@ -31,7 +30,7 @@ pub struct Endpoints {
     #[arg(
         long,
         env = "OCCTOO_AUTH_URL",
-        default_value = "https://auth.occtoo.com",
+        default_value = occtoo::AUTH_URL,
         global = true,
         hide = true
     )]
