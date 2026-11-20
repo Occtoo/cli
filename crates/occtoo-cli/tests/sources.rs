@@ -302,3 +302,133 @@ fn sources_create_duplicate_property_fails_without_calling_the_api() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("`sku`"));
     any.assert_calls(0);
 }
+
+#[test]
+fn sources_properties_set_json_keeps_the_name_the_input_leaves_out() {
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/v1/sources/products/properties/price");
+        then.status(200)
+            .json_body(property("price", "List price", "Text"));
+    });
+    let saved = server.mock(|when, then| {
+        when.method(PUT)
+            .path("/v1/sources/products/properties/price")
+            .json_body(json!({ "displayName": "List price", "type": "Decimal" }));
+        then.status(200)
+            .json_body(property("price", "List price", "Decimal"));
+    });
+
+    let output = occtoo(
+        &server,
+        &[
+            "sources",
+            "properties",
+            "set",
+            "products",
+            "price",
+            "--output",
+            "json",
+        ],
+        r#"{"type": "Decimal"}"#,
+    );
+
+    let property = stdout_json(&output);
+    saved.assert();
+    assert_eq!(property["type"], "Decimal");
+}
+
+#[test]
+fn sources_properties_set_new_property_is_named_after_its_id() {
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/v1/sources/products/properties/price");
+        then.status(404).json_body(json!({ "title": "Not Found" }));
+    });
+    let saved = server.mock(|when, then| {
+        when.method(PUT)
+            .path("/v1/sources/products/properties/price")
+            .json_body(json!({ "displayName": "price", "type": "Decimal" }));
+        then.status(200)
+            .json_body(property("price", "price", "Decimal"));
+    });
+
+    let output = occtoo(
+        &server,
+        &["sources", "properties", "set", "products", "price"],
+        r#"{"type": "Decimal"}"#,
+    );
+
+    assert!(output.status.success());
+    saved.assert();
+}
+
+#[test]
+fn sources_properties_delete_needs_yes_without_a_terminal() {
+    let server = MockServer::start();
+    let deleted = server.mock(|when, then| {
+        when.method(DELETE)
+            .path("/v1/sources/products/properties/price");
+        then.status(204);
+    });
+
+    let refused = occtoo(
+        &server,
+        &["sources", "properties", "delete", "products", "price"],
+        "",
+    );
+    assert!(!refused.status.success());
+    deleted.assert_calls(0);
+
+    let done = occtoo(
+        &server,
+        &[
+            "sources",
+            "properties",
+            "delete",
+            "products",
+            "price",
+            "--yes",
+        ],
+        "",
+    );
+    assert!(done.status.success());
+    deleted.assert_calls(1);
+}
+
+#[test]
+fn sources_folders_parent_lists_its_direct_children() {
+    let server = MockServer::start();
+    let listed = server.mock(|when, then| {
+        when.method(GET)
+            .path("/v1/sources/media/folders")
+            .query_param("parentId", "f0");
+        then.status(200).json_body(json!({
+            "items": [{
+                "id": "f1",
+                "parentId": "f0",
+                "displayName": "Campaigns",
+                "safeName": "campaigns",
+                "path": "/media/campaigns",
+                "isSystem": false,
+                "createdAt": "2026-11-19T20:58:35.123Z",
+                "updatedAt": "2026-11-19T21:10:00.000Z"
+            }],
+            "after": null,
+            "totalCount": null
+        }));
+    });
+
+    let output = occtoo(
+        &server,
+        &["sources", "folders", "media", "--parent", "f0"],
+        "",
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
+    listed.assert();
+    assert!(stdout.contains("/media/campaigns") && stdout.contains("Campaigns"));
+}

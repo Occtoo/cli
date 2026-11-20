@@ -29,3 +29,22 @@ pub fn table(header: &[&str]) -> Table {
         .set_header(header.to_vec());
     table
 }
+
+// ponytail: cuts an RFC 3339 timestamp to minutes and assumes it is UTC, which is what the API
+// returns. Parse it with a date library if timestamps with other offsets ever appear.
+pub fn short_time(timestamp: &str) -> String {
+    timestamp
+        .get(..16)
+        .map_or_else(|| timestamp.to_owned(), |minutes| minutes.replace('T', " "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_time_rfc3339_is_cut_to_minutes() {
+        assert_eq!(short_time("2026-11-19T20:58:35.123Z"), "2026-11-19 20:58");
+        assert_eq!(short_time("soon"), "soon");
+    }
+}

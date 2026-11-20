@@ -1,11 +1,14 @@
 mod commands {
+    pub mod applications;
     pub mod auth;
     pub mod demo;
     pub mod events;
+    pub mod managed_tags;
     pub mod sources;
 }
 mod credentials;
 mod identity;
+mod input;
 mod output;
 mod profiles;
 
@@ -47,6 +50,9 @@ pub struct Endpoints {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Manage the applications (client id and secret) that call Occtoo
+    #[command(subcommand, visible_alias = "apps")]
+    Applications(commands::applications::ApplicationsCommand),
     /// Sign in, sign out and check credentials
     #[command(subcommand)]
     Auth(commands::auth::AuthCommand),
@@ -56,6 +62,9 @@ enum Command {
     /// Watch what happens in the organization
     #[command(subcommand)]
     Events(commands::events::EventsCommand),
+    /// Manage managed tags and their values
+    #[command(subcommand, visible_alias = "tags")]
+    ManagedTags(commands::managed_tags::ManagedTagsCommand),
     /// Create, change and look at sources
     #[command(subcommand)]
     Sources(commands::sources::SourcesCommand),
@@ -83,9 +92,13 @@ async fn main() -> ExitCode {
 
 async fn run(cli: Cli) -> Result<()> {
     match cli.command {
+        Command::Applications(command) => {
+            commands::applications::run(command, &cli.endpoints).await
+        }
         Command::Auth(command) => commands::auth::run(command, &cli.endpoints).await,
         Command::Demo(command) => commands::demo::run(command, &cli.endpoints).await,
         Command::Events(command) => commands::events::run(command, &cli.endpoints).await,
+        Command::ManagedTags(command) => commands::managed_tags::run(command, &cli.endpoints).await,
         Command::Sources(command) => commands::sources::run(command, &cli.endpoints).await,
         Command::Whoami { output } => commands::auth::whoami(&cli.endpoints, output).await,
         Command::Completions { shell } => {

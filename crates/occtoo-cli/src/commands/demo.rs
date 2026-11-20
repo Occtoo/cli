@@ -8,8 +8,8 @@ use occtoo::{Client, NewSource, PropertyDefinition, Source, SourceChanges, Sourc
 use serde::{Deserialize, Serialize};
 
 use super::auth;
-use super::sources::json_input;
 use crate::Endpoints;
+use crate::input::json_input;
 use crate::output::{Output, print_json, table};
 use crate::profiles::{self, Counts, PROFILES, Profile, SourceSpec};
 

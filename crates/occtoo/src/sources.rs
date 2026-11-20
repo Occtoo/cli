@@ -97,6 +97,35 @@ pub struct SourceProperty {
     pub state: String,
 }
 
+/// A folder of a source. Every source has a root folder that the system keeps.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceFolder {
+    /// Identifier of the folder.
+    pub id: String,
+    /// The folder it is in. `None` for the root folder.
+    pub parent_id: Option<String>,
+    /// Display name.
+    pub display_name: String,
+    /// The name as it appears in paths.
+    pub safe_name: String,
+    /// Where the folder is, from the root down.
+    pub path: String,
+    /// Whether the system keeps the folder, as it does the root.
+    pub is_system: bool,
+    /// When it was created, as an RFC 3339 timestamp.
+    pub created_at: String,
+    /// When it was last changed, as an RFC 3339 timestamp.
+    pub updated_at: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FolderFilter<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent_id: Option<&'a str>,
+}
+
 /// Which sources to list. An empty filter lists all of them.
 #[derive(Debug, Default, Serialize)]
 pub struct SourceFilter {
@@ -276,6 +305,41 @@ impl Client {
                 .json(&Removal { entries }),
         )
         .await
+    }
+
+    /// Reads one property of a source.
+    pub async fn source_property(
+        &self,
+        source_id: &str,
+        property_id: &str,
+    ) -> Result<SourceProperty, Error> {
+        let segments = ["v1", "sources", source_id, "properties", property_id];
+        self.json(self.request(Method::GET, &segments)).await
+    }
+
+    /// Deletes a property of a source. Its values are removed in the background.
+    pub async fn delete_source_property(
+        &self,
+        source_id: &str,
+        property_id: &str,
+    ) -> Result<(), Error> {
+        let segments = ["v1", "sources", source_id, "properties", property_id];
+        self.send(self.request(Method::DELETE, &segments))
+            .await
+            .map(|_| ())
+    }
+
+    /// Lists the folders of a source ordered by path, root included, at most `max` of them.
+    /// With `parent_id`, only the folders directly inside that folder.
+    pub async fn list_source_folders(
+        &self,
+        id: &str,
+        parent_id: Option<&str>,
+        max: usize,
+    ) -> Result<Vec<SourceFolder>, Error> {
+        let filter = FolderFilter { parent_id };
+        self.pages(&["v1", "sources", id, "folders"], &filter, max)
+            .await
     }
 
     /// Lists the properties of a source, at most `max` of them.

@@ -61,6 +61,47 @@ A new source can carry its properties, in the prompts or in the JSON:
 }
 ```
 
+Properties and folders of an existing source:
+
+```bash
+echo '{"type": "Decimal"}' | occtoo sources properties set products price   # creates or changes
+occtoo sources properties delete products price     # asks first; --yes in a script
+occtoo sources folders media                        # every folder, by path
+```
+
+## Applications
+
+An application is a client id and secret that a program signs in with, and a list of what it may
+reach. `occtoo apps` is short for `occtoo applications`.
+
+```bash
+occtoo applications list --tag web
+occtoo applications show <ID>
+occtoo applications access                 # what an application can be given access to
+occtoo applications create                 # prompts; prints the client secret, this once only
+echo '{"name": "Storefront", "scopeKeys": ["..."]}' | occtoo applications create --output json
+echo '{"tags": ["web", "eu"]}' | occtoo applications edit <ID>   # fields left out stay as they are
+occtoo applications delete <ID>            # asks first; --yes in a script
+```
+
+## Managed tags
+
+A managed tag is a list of values, plain or translated, that the organization maintains.
+`occtoo tags` is short for `occtoo managed-tags`.
+
+```bash
+occtoo managed-tags list --type text
+occtoo managed-tags show <ID>              # the tag and its values
+echo '{"displayName": "Colors", "type": "Text"}' | occtoo managed-tags create
+echo '{"displayName": "Colours"}' | occtoo managed-tags edit <ID>
+occtoo managed-tags delete <ID>
+
+occtoo managed-tags values list <TAG>
+echo '{"key": "red", "value": {"singleValue": "Red"}}' | occtoo managed-tags values create <TAG>
+echo '{"order": 2}' | occtoo managed-tags values edit <TAG> red
+occtoo managed-tags values delete <TAG> red
+```
+
 ## Events
 
 Watch events live. The stream reconnects by itself and continues after the last event it showed.

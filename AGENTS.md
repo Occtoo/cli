@@ -23,13 +23,16 @@ Two crates under `crates/`:
   may still change freely.
   - `src/auth.rs`: the sign-in service (device flow, client credentials, refresh).
   - `src/client.rs`: authenticated HTTP client for the API.
-  - `src/<area>.rs`: one file per API area (`sources`, `events`): its models and its calls.
+  - `src/<area>.rs`: one file per API area (`sources`, `applications`, `managed_tags`, `events`):
+    its models and its calls.
   - `src/error.rs`: the one error type.
 - `occtoo-cli`: the `occtoo` binary. Everything about the user's machine lives here.
   - `src/main.rs`: argument definitions (clap) and dispatch. No logic.
   - `src/commands/<noun>.rs`: one file per command noun (`occtoo <noun> <verb>`). The only place
     that talks to the terminal.
   - `src/credentials.rs`: where the credential comes from, and the session in the OS keychain.
+  - `src/input.rs`, `src/output.rs`: what commands share: JSON input and confirmation, tables and
+    JSON output.
 - `crates/<crate>/tests/`: tests that cross the process or HTTP boundary.
 
 A feature that calls the Occtoo API goes into the library first, then the CLI calls it. The CLI
