@@ -17,6 +17,7 @@ clap_complete = "4.6.12"
 cliclack = "0.5.7"
 comfy-table = "8.0.1"
 console = "0.16.6"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 fastrand = "2.5.0"
 httpmock = "0.9.0"
 keyring = "4.2.0"

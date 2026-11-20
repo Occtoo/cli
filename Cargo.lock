@@ -1655,6 +1655,7 @@ dependencies = [
  "comfy-table",
  "console",
  "fastrand",
+ "futures-util",
  "httpmock",
  "keyring",
  "occtoo",

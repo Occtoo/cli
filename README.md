@@ -134,6 +134,34 @@ occtoo lifecycles activate <ID>                      # or: occtoo lifecycles dis
 version along (`If-Match`). `edit` replaces the whole pending definition, including what someone
 else saved after you ran `show`.
 
+## Media
+
+Upload files into a media source. A folder is uploaded with everything in it, into folders of
+the same names below the destination. The entry key of a file is its name without the extension,
+so `sku-123.jpg` becomes the entry `sku-123`.
+
+```bash
+occtoo media upload hero.jpg --to productImages
+occtoo media upload *.jpg --to productImages/campaigns/spring
+occtoo media upload ./photos --to productImages --dry-run     # show the plan, change nothing
+occtoo media upload ./photos                    # in a terminal: pick the source and folder
+occtoo media show productImages hero            # state and public address
+occtoo media delete productImages hero          # asks first; --yes in a script
+```
+
+Uploading again is safe: a file whose name and size match what is stored is skipped, a changed one
+replaces what is there, and a run that failed halfway continues. The API cannot create folders
+yet, so the folders must exist in the source; `--flatten` puts every file into one folder instead.
+
+Convert an image with stored presets or with parameters, and save the result next to it:
+
+```bash
+occtoo media convert hero.jpg --preset web-large --preset thumbnail
+occtoo media convert hero.jpg --size 1200 --format webp --quality 80
+occtoo media presets list
+occtoo media presets create                     # prompts, or JSON through --file or stdin
+```
+
 ## Events
 
 Watch events live. The stream reconnects by itself and continues after the last event it showed.
