@@ -1,11 +1,13 @@
 mod commands {
     pub mod auth;
+    pub mod demo;
     pub mod events;
     pub mod sources;
 }
 mod credentials;
 mod identity;
 mod output;
+mod profiles;
 
 use std::process::ExitCode;
 
@@ -48,6 +50,9 @@ enum Command {
     /// Sign in, sign out and check credentials
     #[command(subcommand)]
     Auth(commands::auth::AuthCommand),
+    /// Fill an organization with realistic demo data
+    #[command(subcommand)]
+    Demo(commands::demo::DemoCommand),
     /// Watch what happens in the organization
     #[command(subcommand)]
     Events(commands::events::EventsCommand),
@@ -79,6 +84,7 @@ async fn main() -> ExitCode {
 async fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Auth(command) => commands::auth::run(command, &cli.endpoints).await,
+        Command::Demo(command) => commands::demo::run(command, &cli.endpoints).await,
         Command::Events(command) => commands::events::run(command, &cli.endpoints).await,
         Command::Sources(command) => commands::sources::run(command, &cli.endpoints).await,
         Command::Whoami { output } => commands::auth::whoami(&cli.endpoints, output).await,

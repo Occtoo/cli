@@ -71,6 +71,22 @@ occtoo events subscribe --filter 'type eq "source.updated" and sourceId eq "prod
 occtoo events subscribe --output json | jq .data     # one JSON document per line
 ```
 
+## Demo data
+
+Fill an organization with realistic data to try Occtoo out. A profile is a
+kind of customer: `ecommerce` has products, variants, prices and stock, `marketing` has customers,
+campaigns and orders. Every source id starts with `demo`, and the entries are the same on every
+run, so seeding again overwrites instead of duplicating.
+
+```bash
+occtoo demo list                                    # profiles, their sources and properties
+occtoo demo seed                                    # pick a profile, choose entries per source
+echo '{"entries": {"demoProducts": 50}}' | occtoo demo seed ecommerce
+```
+
+`seed` refuses to write to a source with one of those ids that it did not create itself. There is
+no cleanup command yet: the API cannot purge the entries of a source.
+
 ## Shell completion
 
 ```bash

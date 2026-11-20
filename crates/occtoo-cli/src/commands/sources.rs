@@ -360,9 +360,9 @@ async fn edit(
     print_source(&source, output)
 }
 
-/// Reads the JSON body of a create or edit: from `file`, else from piped stdin. `None` in a
+/// Reads the JSON input of a command that writes: from `file`, else from piped stdin. `None` in a
 /// terminal, where the caller asks instead.
-fn json_input<T: DeserializeOwned>(file: Option<&Path>) -> Result<Option<T>> {
+pub(super) fn json_input<T: DeserializeOwned>(file: Option<&Path>) -> Result<Option<T>> {
     let text = match file {
         Some(path) => std::fs::read_to_string(path)
             .with_context(|| format!("could not read {}", path.display()))?,

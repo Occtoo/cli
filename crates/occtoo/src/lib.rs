@@ -17,6 +17,6 @@ pub use client::{API_URL, Client, http_client};
 pub use error::Error;
 pub use events::{Event, EventStream};
 pub use sources::{
-    NewSource, PropertyDefinition, PropertyType, Source, SourceChanges, SourceFilter,
-    SourceProperty, SourceStatus, SourceType,
+    EntryValue, IngestReceipt, NewSource, PropertyDefinition, PropertyType, Source, SourceChanges,
+    SourceEntry, SourceFilter, SourceProperty, SourceStatus, SourceType,
 };

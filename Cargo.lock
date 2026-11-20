@@ -1654,6 +1654,7 @@ dependencies = [
  "cliclack",
  "comfy-table",
  "console",
+ "fastrand",
  "httpmock",
  "keyring",
  "occtoo",
