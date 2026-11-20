@@ -60,6 +60,16 @@ A new source can carry its properties, in the prompts or in the JSON:
 }
 ```
 
+## Events
+
+Watch events live. The stream reconnects by itself and continues after the last event it showed.
+
+```bash
+occtoo events subscribe
+occtoo events subscribe --filter 'type eq "source.updated" and sourceId eq "products"'
+occtoo events subscribe --output json | jq .data     # one JSON document per line
+```
+
 ## Shell completion
 
 ```bash

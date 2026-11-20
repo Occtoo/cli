@@ -1,5 +1,6 @@
 mod commands {
     pub mod auth;
+    pub mod events;
     pub mod sources;
 }
 mod credentials;
@@ -45,6 +46,9 @@ enum Command {
     /// Sign in, sign out and check credentials
     #[command(subcommand)]
     Auth(commands::auth::AuthCommand),
+    /// Watch what happens in the organization
+    #[command(subcommand)]
+    Events(commands::events::EventsCommand),
     /// Create, change and look at sources
     #[command(subcommand)]
     Sources(commands::sources::SourcesCommand),
@@ -67,6 +71,7 @@ async fn main() -> ExitCode {
 async fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Auth(command) => commands::auth::run(command, &cli.endpoints).await,
+        Command::Events(command) => commands::events::run(command, &cli.endpoints).await,
         Command::Sources(command) => commands::sources::run(command, &cli.endpoints).await,
         Command::Completions { shell } => {
             clap_complete::generate(shell, &mut Cli::command(), "occtoo", &mut std::io::stdout());

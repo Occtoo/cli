@@ -46,6 +46,10 @@ pub enum Error {
     #[error("the sign-in code expired before it was confirmed")]
     CodeExpired,
 
+    /// The live event stream stopped. Reading from it again reconnects.
+    #[error("the event stream was interrupted: {0}")]
+    StreamInterrupted(&'static str),
+
     /// The API answered with a non-success status.
     #[error("the Occtoo API returned {status} (trace id {trace_id}): {}", problem(.body))]
     Api {
@@ -56,6 +60,20 @@ pub enum Error {
         /// Response body as text, normally a problem details JSON document.
         body: String,
     },
+}
+
+impl Error {
+    /// Whether trying again can succeed: the network failed, the server had a problem or asked
+    /// to slow down. `false` for a mistake in the request, which fails the same way every time.
+    pub fn is_retryable(&self) -> bool {
+        match self {
+            Error::Unreachable { .. } | Error::StreamInterrupted(_) => true,
+            Error::Api { status, .. } => {
+                status.is_server_error() || *status == StatusCode::TOO_MANY_REQUESTS
+            }
+            _ => false,
+        }
+    }
 }
 
 fn denial(code: &str, description: Option<&str>) -> String {
@@ -69,11 +87,13 @@ fn denial(code: &str, description: Option<&str>) -> String {
 struct Problem {
     title: Option<String>,
     detail: Option<String>,
+    message: Option<String>,
     #[serde(default)]
     errors: BTreeMap<String, Vec<String>>,
 }
 
-/// Turns a problem details body into one readable line. Anything else is returned as it is.
+/// Turns an error body (problem details, or `{"message": ...}`) into one readable line.
+/// Anything else is returned as it is.
 fn problem(body: &str) -> String {
     serde_json::from_str::<Problem>(body)
         .ok()
@@ -81,6 +101,7 @@ fn problem(body: &str) -> String {
             problem
                 .detail
                 .or(problem.title)
+                .or(problem.message)
                 .into_iter()
                 .chain(
                     problem
@@ -103,6 +124,14 @@ mod tests {
     fn problem_validation_body_lists_detail_and_field_errors() {
         let body = r#"{"title":"Bad request","detail":"Validation failed","errors":{"id":["Must be lowercase."]}}"#;
         assert_eq!(problem(body), "Validation failed; id: Must be lowercase.");
+    }
+
+    #[test]
+    fn problem_message_body_prints_the_message() {
+        assert_eq!(
+            problem(r#"{"message":"Invalid filter."}"#),
+            "Invalid filter."
+        );
     }
 
     #[test]
