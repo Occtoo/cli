@@ -6,6 +6,8 @@ use occtoo::{Authority, Client, Credential, Session, SourceFilter};
 
 use crate::Endpoints;
 use crate::credentials::{self, CLIENT_ID, Source};
+use crate::identity::{self, Method};
+use crate::output::{Output, print_json};
 
 const PRODUCT: &str = concat!("occtoo-cli/", env!("CARGO_PKG_VERSION"));
 const NOT_SIGNED_IN: &str = "not signed in: run `occtoo auth login`, or set OCCTOO_API_KEY, \
@@ -101,6 +103,32 @@ async fn status(endpoints: &Endpoints) -> Result<()> {
         .await?;
     println!("Authenticated {description}");
     Ok(())
+}
+
+/// Prints who the CLI is signed in as, read from the access token. Calls no Occtoo API.
+pub async fn whoami(endpoints: &Endpoints, output: Option<Output>) -> Result<()> {
+    let authority = Authority::new(occtoo::http_client(PRODUCT)?, endpoints.auth_url.clone());
+    let source = source_from_env()?;
+    let method = match &source {
+        Source::Application { .. } => Method::Application,
+        Source::ApiKey(_) => Method::ApiKey,
+        Source::User => Method::User,
+    };
+    let Some(credential) = credentials::resolve(&authority, source).await? else {
+        bail!(NOT_SIGNED_IN);
+    };
+    let claims = match &credential {
+        Credential::Bearer(token) => identity::claims(token),
+        Credential::ApiKey(_) => None,
+    };
+    let identity = identity::identity(method, claims);
+    match output {
+        Some(Output::Json) => print_json(&identity),
+        _ => {
+            println!("{}", identity::identity_table(&identity));
+            Ok(())
+        }
+    }
 }
 
 fn source_from_env() -> Result<Source> {

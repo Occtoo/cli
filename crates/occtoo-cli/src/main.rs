@@ -4,6 +4,8 @@ mod commands {
     pub mod sources;
 }
 mod credentials;
+mod identity;
+mod output;
 
 use std::process::ExitCode;
 
@@ -52,6 +54,12 @@ enum Command {
     /// Create, change and look at sources
     #[command(subcommand)]
     Sources(commands::sources::SourcesCommand),
+    /// Show who the CLI is signed in as: user, organization and roles
+    Whoami {
+        /// Output format
+        #[arg(long, short, value_enum)]
+        output: Option<output::Output>,
+    },
     /// Print a shell completion script
     Completions { shell: Shell },
 }
@@ -73,6 +81,7 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Auth(command) => commands::auth::run(command, &cli.endpoints).await,
         Command::Events(command) => commands::events::run(command, &cli.endpoints).await,
         Command::Sources(command) => commands::sources::run(command, &cli.endpoints).await,
+        Command::Whoami { output } => commands::auth::whoami(&cli.endpoints, output).await,
         Command::Completions { shell } => {
             clap_complete::generate(shell, &mut Cli::command(), "occtoo", &mut std::io::stdout());
             Ok(())
