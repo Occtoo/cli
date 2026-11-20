@@ -11,6 +11,7 @@ mod auth;
 mod client;
 mod error;
 mod events;
+mod lifecycles;
 mod managed_tags;
 mod sources;
 
@@ -22,6 +23,10 @@ pub use auth::{AUTH_URL, Authority, Credential, DeviceCode, Session};
 pub use client::{API_URL, Client, http_client};
 pub use error::Error;
 pub use events::{Event, EventStream};
+pub use lifecycles::{
+    Lifecycle, LifecycleFilter, LifecycleInitialization, LifecyclePreview, LifecycleRevision,
+    LifecycleState, SampleDistribution,
+};
 pub use managed_tags::{
     ManagedTag, ManagedTagFilter, ManagedTagSettings, ManagedTagType, ManagedTagValue,
     ManagedTagValueFilter, ManagedTagValueSettings, NewManagedTag, NewManagedTagValue, TagText,

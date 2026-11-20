@@ -102,6 +102,38 @@ echo '{"order": 2}' | occtoo managed-tags values edit <TAG> red
 occtoo managed-tags values delete <TAG> red
 ```
 
+## Lifecycles
+
+A lifecycle is a list of steps, each with rules, that tells how far an entry of a card has come:
+which step it is stuck at and which rules it fails. The API has no call that lists cards, so the
+card definition id is always an argument.
+
+A definition is one JSON document, too large for prompts: `create`, `edit` and `preview` read it
+from `--file` or stdin. `occtoo lifecycles create --help` shows an example.
+
+```bash
+occtoo lifecycles list <CARD> --state ready
+occtoo lifecycles show <ID>                        # state, and the steps of the pending definition
+occtoo lifecycles preview <CARD> --file definition.json --sample-size 50   # saves nothing
+occtoo lifecycles create <CARD> --file definition.json                     # saves a draft
+occtoo lifecycles activate <ID>                    # waits until existing entries are assessed
+occtoo lifecycles revision <ID> <REVISION>         # a definition that was activated
+occtoo lifecycles delete <ID>                      # asks first; --yes in a script
+```
+
+Changing an active lifecycle goes through a pending definition, which does nothing until it is
+activated:
+
+```bash
+occtoo lifecycles show <ID> --output json | jq .pendingDefinition > definition.json
+occtoo lifecycles edit <ID> --file definition.json   # replaces the pending definition
+occtoo lifecycles activate <ID>                      # or: occtoo lifecycles discard <ID>
+```
+
+`edit`, `activate`, `discard` and `delete` read the lifecycle right before they act and send its
+version along (`If-Match`). `edit` replaces the whole pending definition, including what someone
+else saved after you ran `show`.
+
 ## Events
 
 Watch events live. The stream reconnects by itself and continues after the last event it showed.

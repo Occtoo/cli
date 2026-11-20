@@ -3,6 +3,7 @@ mod commands {
     pub mod auth;
     pub mod demo;
     pub mod events;
+    pub mod lifecycles;
     pub mod managed_tags;
     pub mod sources;
 }
@@ -62,6 +63,9 @@ enum Command {
     /// Watch what happens in the organization
     #[command(subcommand)]
     Events(commands::events::EventsCommand),
+    /// Manage the lifecycles of a card: steps and rules that tell how far an entry has come
+    #[command(subcommand)]
+    Lifecycles(commands::lifecycles::LifecyclesCommand),
     /// Manage managed tags and their values
     #[command(subcommand, visible_alias = "tags")]
     ManagedTags(commands::managed_tags::ManagedTagsCommand),
@@ -98,6 +102,7 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Auth(command) => commands::auth::run(command, &cli.endpoints).await,
         Command::Demo(command) => commands::demo::run(command, &cli.endpoints).await,
         Command::Events(command) => commands::events::run(command, &cli.endpoints).await,
+        Command::Lifecycles(command) => commands::lifecycles::run(command, &cli.endpoints).await,
         Command::ManagedTags(command) => commands::managed_tags::run(command, &cli.endpoints).await,
         Command::Sources(command) => commands::sources::run(command, &cli.endpoints).await,
         Command::Whoami { output } => commands::auth::whoami(&cli.endpoints, output).await,
