@@ -23,6 +23,7 @@ Two crates under `crates/`:
   may still change freely.
   - `src/auth.rs`: the sign-in service (device flow, client credentials, refresh).
   - `src/client.rs`: authenticated HTTP client for the API.
+  - `src/<area>.rs`: one file per API area (`sources`, `events`): its models and its calls.
   - `src/error.rs`: the one error type.
 - `occtoo-cli`: the `occtoo` binary. Everything about the user's machine lives here.
   - `src/main.rs`: argument definitions (clap) and dispatch. No logic.
