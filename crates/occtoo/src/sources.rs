@@ -30,6 +30,32 @@ pub enum SourceStatus {
     Unknown,
 }
 
+/// Data type of a property.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PropertyType {
+    /// One string.
+    Text,
+    /// One string per language.
+    LocalizedText,
+    /// Several strings.
+    List,
+    /// Several strings per language.
+    LocalizedList,
+    /// True or false.
+    Boolean,
+    /// A point in time.
+    Timestamp,
+    /// A whole number.
+    Integer,
+    /// A number with decimals.
+    Decimal,
+    /// Any value, stored as it is given.
+    Wildcard,
+    /// A type this version of the library does not know.
+    #[serde(other)]
+    Unknown,
+}
+
 /// A source: a named collection of entries or files.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -61,9 +87,9 @@ pub struct SourceProperty {
     pub display_name: String,
     /// Free-text description.
     pub description: Option<String>,
-    /// Data type, for example `Text` or `LocalizedList`. `None` until a type is configured.
+    /// Data type. `None` until a type is configured.
     #[serde(rename = "type")]
-    pub kind: Option<String>,
+    pub kind: Option<PropertyType>,
     /// Separator between the items of a list value.
     pub delimiter: Option<String>,
     /// `Active`, or `Updating` / `Deleting` while a change is being applied.
@@ -85,19 +111,35 @@ pub struct SourceFilter {
 }
 
 /// A source to create.
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Serialize)]
 pub struct NewSource {
     /// Identifier, unique in the organization. Cannot be changed later.
     pub id: String,
     /// Display name.
     pub name: String,
     /// Free-text description.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// What the source holds. The API uses `Generic` when this is left out.
-    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     pub kind: Option<SourceType>,
+}
+
+/// What a property should look like. A field left as `None` keeps its current value.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PropertyDefinition {
+    /// Display name.
+    pub display_name: String,
+    /// Data type. Changing it re-indexes the stored values in the background.
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    pub kind: Option<PropertyType>,
+    /// Separator between the items of a list value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delimiter: Option<String>,
+    /// Free-text description. An empty string clears it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 /// Changes to a source. A field left as `None` stays as it is.
@@ -143,6 +185,18 @@ impl Client {
         .await
     }
 
+    /// Creates the property `property_id` of a source, or changes it when it exists.
+    pub async fn upsert_source_property(
+        &self,
+        source_id: &str,
+        property_id: &str,
+        definition: &PropertyDefinition,
+    ) -> Result<SourceProperty, Error> {
+        let segments = ["v1", "sources", source_id, "properties", property_id];
+        self.json(self.request(Method::PUT, &segments).json(definition))
+            .await
+    }
+
     /// Lists the properties of a source, at most `max` of them.
     pub async fn list_source_properties(
         &self,
@@ -170,6 +224,23 @@ impl fmt::Display for SourceStatus {
             SourceStatus::Active => "Active",
             SourceStatus::Purging => "Purging",
             SourceStatus::Unknown => "Unknown",
+        })
+    }
+}
+
+impl fmt::Display for PropertyType {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            PropertyType::Text => "Text",
+            PropertyType::LocalizedText => "LocalizedText",
+            PropertyType::List => "List",
+            PropertyType::LocalizedList => "LocalizedList",
+            PropertyType::Boolean => "Boolean",
+            PropertyType::Timestamp => "Timestamp",
+            PropertyType::Integer => "Integer",
+            PropertyType::Decimal => "Decimal",
+            PropertyType::Wildcard => "Wildcard",
+            PropertyType::Unknown => "Unknown",
         })
     }
 }

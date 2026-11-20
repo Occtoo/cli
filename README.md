@@ -47,6 +47,19 @@ echo '{"id": "products", "name": "Products", "type": "Generic"}' | occtoo source
 occtoo sources edit products --file changes.json
 ```
 
+A new source can carry its properties, in the prompts or in the JSON:
+
+```json
+{
+  "id": "products",
+  "name": "Products",
+  "properties": [
+    { "id": "sku", "displayName": "SKU", "type": "Text" },
+    { "id": "tags", "type": "List", "delimiter": "," }
+  ]
+}
+```
+
 ## Shell completion
 
 ```bash

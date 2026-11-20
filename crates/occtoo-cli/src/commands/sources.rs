@@ -6,11 +6,11 @@ use clap::{Subcommand, ValueEnum};
 use comfy_table::presets::UTF8_FULL_CONDENSED;
 use comfy_table::{ContentArrangement, Table};
 use occtoo::{
-    Client, NewSource, Source, SourceChanges, SourceFilter, SourceProperty, SourceStatus,
-    SourceType,
+    Client, NewSource, PropertyDefinition, PropertyType, Source, SourceChanges, SourceFilter,
+    SourceProperty, SourceStatus, SourceType,
 };
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 use super::auth;
 use crate::Endpoints;
@@ -18,6 +18,17 @@ use crate::Endpoints;
 const PICK_LIMIT: usize = 500;
 const PICK_ROWS: usize = 15;
 const PROPERTY_LIMIT: usize = 1000;
+const PROPERTY_TYPES: [(PropertyType, &str); 9] = [
+    (PropertyType::Text, "one string"),
+    (PropertyType::LocalizedText, "one string per language"),
+    (PropertyType::List, "several strings"),
+    (PropertyType::LocalizedList, "several strings per language"),
+    (PropertyType::Boolean, "true or false"),
+    (PropertyType::Integer, "a whole number"),
+    (PropertyType::Decimal, "a number with decimals"),
+    (PropertyType::Timestamp, "a point in time"),
+    (PropertyType::Wildcard, "any value, stored as given"),
+];
 
 #[derive(Subcommand)]
 pub enum SourcesCommand {
@@ -47,12 +58,25 @@ pub enum SourcesCommand {
         #[arg(long, short, value_enum)]
         output: Option<Output>,
     },
-    /// Create a source: answer prompts in a terminal, or give JSON through --file or stdin
-    #[command(after_help = "JSON input:\n  \
-        {\"id\": \"products\", \"name\": \"Products\", \"description\": \"optional\", \"type\": \"Generic\"}\n\n\
+    /// Create a source and its properties: answer prompts in a terminal, or give JSON through
+    /// --file or stdin
+    #[command(
+        after_help = "JSON input (description, type and properties are optional):\n  \
+        {\n    \
+          \"id\": \"products\", \"name\": \"Products\", \"description\": \"...\", \"type\": \"Generic\",\n    \
+          \"properties\": [\n      \
+            {\"id\": \"sku\", \"displayName\": \"SKU\", \"type\": \"Text\"},\n      \
+            {\"id\": \"tags\", \"type\": \"List\", \"delimiter\": \",\"}\n    \
+          ]\n  \
+        }\n\n\
+        Source types: Generic, Media\n\
+        Property types: Text, LocalizedText, List, LocalizedList, Boolean, Integer, Decimal, \
+        Timestamp, Wildcard\n\
+        A property without displayName is named after its id.\n\n\
         Examples:\n  \
         occtoo sources create --file source.json\n  \
-        echo '{\"id\": \"products\", \"name\": \"Products\"}' | occtoo sources create")]
+        echo '{\"id\": \"products\", \"name\": \"Products\"}' | occtoo sources create"
+    )]
     Create {
         /// Read the source from this JSON file
         #[arg(long, short)]
@@ -114,6 +138,52 @@ impl From<StatusArg> for SourceStatus {
         match status {
             StatusArg::Active => SourceStatus::Active,
             StatusArg::Purging => SourceStatus::Purging,
+        }
+    }
+}
+
+/// What `create` reads from JSON or collects from prompts.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateInput {
+    id: String,
+    name: String,
+    description: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<SourceType>,
+    #[serde(default)]
+    properties: Vec<PropertyInput>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct PropertyInput {
+    id: String,
+    display_name: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<PropertyType>,
+    delimiter: Option<String>,
+    description: Option<String>,
+}
+
+impl CreateInput {
+    fn new_source(&self) -> NewSource {
+        NewSource {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            description: self.description.clone(),
+            kind: self.kind,
+        }
+    }
+}
+
+impl PropertyInput {
+    fn definition(&self) -> PropertyDefinition {
+        PropertyDefinition {
+            display_name: self.display_name.clone().unwrap_or_else(|| self.id.clone()),
+            kind: self.kind,
+            delimiter: self.delimiter.clone(),
+            description: self.description.clone(),
         }
     }
 }
@@ -184,15 +254,88 @@ async fn show(endpoints: &Endpoints, id: Option<String>, output: Option<Output>)
 }
 
 async fn create(endpoints: &Endpoints, file: Option<&Path>, output: Option<Output>) -> Result<()> {
-    let from_json: Option<NewSource> = json_input(file)?;
+    let from_json = json_input::<CreateInput>(file)?
+        .map(validated)
+        .transpose()?;
     let client = auth::client(endpoints).await?;
-    let new_source = match from_json {
-        Some(new_source) => new_source,
-        None => prompt_new_source()?,
+    let input = match from_json {
+        Some(input) => input,
+        None => validated(prompt_create()?)?,
     };
-    let source = client.create_source(&new_source).await?;
+    let source = client.create_source(&input.new_source()).await?;
     eprintln!("Created source {}", source.id);
-    print_source(&source, output)
+    let properties = create_properties(&client, &source.id, &input.properties).await?;
+    print_with_properties(&source, &properties, output)
+}
+
+/// Rejects input the API would refuse only after the source already exists.
+fn validated(input: CreateInput) -> Result<CreateInput> {
+    if input.kind == Some(SourceType::Unknown) {
+        bail!("unknown source type: use Generic or Media");
+    }
+    if let Some(property) = input
+        .properties
+        .iter()
+        .find(|property| property.kind == Some(PropertyType::Unknown))
+    {
+        bail!(
+            "property `{}` has an unknown type; see --help for the property types",
+            property.id
+        );
+    }
+    let duplicate = input
+        .properties
+        .iter()
+        .enumerate()
+        .find(|(index, property)| {
+            input
+                .properties
+                .iter()
+                .take(*index)
+                .any(|earlier| earlier.id == property.id)
+        });
+    if let Some((_, property)) = duplicate {
+        bail!("property `{}` is listed more than once", property.id);
+    }
+    Ok(input)
+}
+
+// ponytail: one request per property, one at a time. Send them concurrently if sources with
+// hundreds of properties make create slow.
+async fn create_properties(
+    client: &Client,
+    source_id: &str,
+    inputs: &[PropertyInput],
+) -> Result<Vec<SourceProperty>> {
+    if inputs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let progress = cliclack::progress_bar(inputs.len() as u64);
+    progress.start("Creating properties");
+    let mut created = Vec::with_capacity(inputs.len());
+    for input in inputs {
+        let outcome = client
+            .upsert_source_property(source_id, &input.id, &input.definition())
+            .await;
+        match outcome {
+            Ok(property) => {
+                created.push(property);
+                progress.inc(1);
+            }
+            Err(error) => {
+                progress.error("Stopped");
+                return Err(anyhow::Error::new(error).context(format!(
+                    "source `{source_id}` now exists with {} of {} properties; \
+                     property `{}` could not be created",
+                    created.len(),
+                    inputs.len(),
+                    input.id
+                )));
+            }
+        }
+    }
+    progress.stop(format!("Created {} properties", created.len()));
+    Ok(created)
 }
 
 async fn edit(
@@ -240,7 +383,7 @@ fn json_input<T: DeserializeOwned>(file: Option<&Path>) -> Result<Option<T>> {
         .context("the JSON input does not fit this command; see --help for the expected fields")
 }
 
-fn prompt_new_source() -> Result<NewSource> {
+fn prompt_create() -> Result<CreateInput> {
     cliclack::intro("Create a source")?;
     let id: String = cliclack::input("Id").placeholder("products").interact()?;
     let name: String = cliclack::input("Name").default_input(&id).interact()?;
@@ -251,11 +394,57 @@ fn prompt_new_source() -> Result<NewSource> {
         .item(SourceType::Generic, "Generic", "entries with properties")
         .item(SourceType::Media, "Media", "files")
         .interact()?;
-    Ok(NewSource {
+    Ok(CreateInput {
         id,
         name,
         description: Some(description).filter(|description| !description.is_empty()),
         kind: Some(kind),
+        properties: prompt_properties()?,
+    })
+}
+
+fn prompt_properties() -> Result<Vec<PropertyInput>> {
+    let mut properties = Vec::new();
+    loop {
+        let question = if properties.is_empty() {
+            "Add a property?"
+        } else {
+            "Add another property?"
+        };
+        if !cliclack::confirm(question).interact()? {
+            return Ok(properties);
+        }
+        properties.push(prompt_property()?);
+    }
+}
+
+fn prompt_property() -> Result<PropertyInput> {
+    let id: String = cliclack::input("Property id")
+        .placeholder("sku")
+        .interact()?;
+    let name: String = cliclack::input("Property name")
+        .default_input(&id)
+        .interact()?;
+    let kind = PROPERTY_TYPES
+        .iter()
+        .fold(cliclack::select("Property type"), |select, (kind, hint)| {
+            select.item(*kind, kind, hint)
+        })
+        .interact()?;
+    let delimiter = match kind {
+        PropertyType::List | PropertyType::LocalizedList => Some(
+            cliclack::input("List delimiter")
+                .default_input(",")
+                .interact()?,
+        ),
+        _ => None,
+    };
+    Ok(PropertyInput {
+        id,
+        display_name: Some(name),
+        kind: Some(kind),
+        delimiter,
+        description: None,
     })
 }
 
@@ -325,18 +514,25 @@ async fn print_details(client: &Client, source: &Source, output: Option<Output>)
         .list_source_properties(&source.id, PROPERTY_LIMIT)
         .await?;
     match output {
-        Some(Output::Json) => print_json(&Details {
-            source,
-            properties: &properties,
-        }),
         None if properties.len() > PICK_ROWS && can_prompt() && std::io::stdout().is_terminal() => {
             println!("{}", details_table(source));
             browse_properties(&properties)
         }
+        _ => print_with_properties(source, &properties, output),
+    }
+}
+
+fn print_with_properties(
+    source: &Source,
+    properties: &[SourceProperty],
+    output: Option<Output>,
+) -> Result<()> {
+    match output {
+        Some(Output::Json) => print_json(&Details { source, properties }),
         _ => {
             println!("{}", details_table(source));
             if !properties.is_empty() {
-                println!("{}", properties_table(&properties));
+                println!("{}", properties_table(properties));
             }
             Ok(())
         }
@@ -389,7 +585,9 @@ fn property_items(properties: &[SourceProperty]) -> Vec<(usize, String, String)>
                     "{:<id_width$}  {:<name_width$}  {}",
                     property.id,
                     property.display_name,
-                    property.kind.as_deref().unwrap_or("untyped"),
+                    property
+                        .kind
+                        .map_or_else(|| "untyped".to_owned(), |kind| kind.to_string()),
                 ),
                 property.state.clone(),
             )
@@ -460,12 +658,19 @@ fn properties_table(properties: &[SourceProperty]) -> Table {
         vec![
             property.id.clone(),
             property.display_name.clone(),
-            property.kind.clone().unwrap_or_default(),
+            type_name(property),
             property.delimiter.clone().unwrap_or_default(),
             property.state.clone(),
         ]
     }));
     table
+}
+
+fn type_name(property: &SourceProperty) -> String {
+    property
+        .kind
+        .map(|kind| kind.to_string())
+        .unwrap_or_default()
 }
 
 fn property_table(property: &SourceProperty) -> Table {
@@ -476,7 +681,7 @@ fn property_table(property: &SourceProperty) -> Table {
             "Description".to_owned(),
             property.description.clone().unwrap_or_default(),
         ],
-        vec!["Type".to_owned(), property.kind.clone().unwrap_or_default()],
+        vec!["Type".to_owned(), type_name(property)],
         vec![
             "Delimiter".to_owned(),
             property.delimiter.clone().unwrap_or_default(),
@@ -533,20 +738,49 @@ mod tests {
 
     #[test]
     fn property_items_pads_id_and_name_to_aligned_columns() {
-        let property = |id: &str, name: &str, kind: Option<&str>| SourceProperty {
+        let property = |id: &str, name: &str, kind: Option<PropertyType>| SourceProperty {
             id: id.to_owned(),
             display_name: name.to_owned(),
             description: None,
-            kind: kind.map(str::to_owned),
+            kind,
             delimiter: None,
             state: "Active".to_owned(),
         };
         let items = property_items(&[
-            property("sku", "Sku", Some("Text")),
+            property("sku", "Sku", Some(PropertyType::Text)),
             property("price", "List price", None),
         ]);
         assert_eq!(items[0].1, "sku    Sku         Text");
         assert_eq!(items[1].1, "price  List price  untyped");
+    }
+
+    fn create_input(json: &str) -> Result<CreateInput> {
+        validated(serde_json::from_str(json).unwrap())
+    }
+
+    #[test]
+    fn validated_duplicate_property_id_fails_naming_it() {
+        let error = create_input(
+            r#"{"id":"s","name":"S","properties":[{"id":"sku"},{"id":"tags"},{"id":"sku"}]}"#,
+        )
+        .err()
+        .unwrap();
+        assert!(error.to_string().contains("`sku`"));
+    }
+
+    #[test]
+    fn validated_misspelled_property_type_fails_naming_the_property() {
+        let error =
+            create_input(r#"{"id":"s","name":"S","properties":[{"id":"sku","type":"Txt"}]}"#)
+                .err()
+                .unwrap();
+        assert!(error.to_string().contains("`sku`"));
+    }
+
+    #[test]
+    fn definition_without_display_name_uses_the_id() {
+        let input = create_input(r#"{"id":"s","name":"S","properties":[{"id":"sku"}]}"#).unwrap();
+        assert_eq!(input.properties[0].definition().display_name, "sku");
     }
 
     #[test]

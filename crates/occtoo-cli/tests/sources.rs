@@ -200,3 +200,105 @@ fn sources_create_rejected_by_api_prints_field_errors() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("id: Must be lowercase."), "{stderr}");
 }
+
+fn property(id: &str, name: &str, kind: &str) -> Value {
+    json!({
+        "id": id,
+        "displayName": name,
+        "description": null,
+        "type": kind,
+        "delimiter": null,
+        "state": "Active"
+    })
+}
+
+const SOURCE_WITH_PROPERTIES: &str = r#"{
+    "id": "products",
+    "name": "Products",
+    "properties": [
+        { "id": "sku", "displayName": "SKU", "type": "Text" },
+        { "id": "tags", "type": "List", "delimiter": "," }
+    ]
+}"#;
+
+#[test]
+fn sources_create_with_properties_creates_each_and_prints_them() {
+    let server = MockServer::start();
+    let created = server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/sources")
+            .json_body(json!({ "id": "products", "name": "Products" }));
+        then.status(201).json_body(source("products", "Products"));
+    });
+    let sku = server.mock(|when, then| {
+        when.method(PUT)
+            .path("/v1/sources/products/properties/sku")
+            .json_body(json!({ "displayName": "SKU", "type": "Text" }));
+        then.status(200).json_body(property("sku", "SKU", "Text"));
+    });
+    let tags = server.mock(|when, then| {
+        when.method(PUT)
+            .path("/v1/sources/products/properties/tags")
+            .json_body(json!({ "displayName": "tags", "type": "List", "delimiter": "," }));
+        then.status(200).json_body(property("tags", "tags", "List"));
+    });
+
+    let output = occtoo(
+        &server,
+        &["sources", "create", "--output", "json"],
+        SOURCE_WITH_PROPERTIES,
+    );
+
+    let printed = stdout_json(&output);
+    created.assert();
+    sku.assert();
+    tags.assert();
+    assert_eq!(printed["id"], "products");
+    assert_eq!(printed["properties"][0]["id"], "sku");
+    assert_eq!(printed["properties"][1]["type"], "List");
+}
+
+#[test]
+fn sources_create_property_rejected_reports_what_exists() {
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.method(POST).path("/v1/sources");
+        then.status(201).json_body(source("products", "Products"));
+    });
+    server.mock(|when, then| {
+        when.method(PUT).path("/v1/sources/products/properties/sku");
+        then.status(200).json_body(property("sku", "SKU", "Text"));
+    });
+    server.mock(|when, then| {
+        when.method(PUT)
+            .path("/v1/sources/products/properties/tags");
+        then.status(400)
+            .json_body(json!({ "title": "Bad request", "detail": "Delimiter is not allowed." }));
+    });
+
+    let output = occtoo(&server, &["sources", "create"], SOURCE_WITH_PROPERTIES);
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("1 of 2 properties"), "{stderr}");
+    assert!(stderr.contains("`tags`") && stderr.contains("Delimiter is not allowed."));
+}
+
+#[test]
+fn sources_create_duplicate_property_fails_without_calling_the_api() {
+    let server = MockServer::start();
+    let any = server.mock(|when, then| {
+        when.path_prefix("/");
+        then.status(200);
+    });
+
+    let output = occtoo(
+        &server,
+        &["sources", "create"],
+        r#"{ "id": "p", "name": "P", "properties": [{ "id": "sku" }, { "id": "sku" }] }"#,
+    );
+
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("`sku`"));
+    any.assert_calls(0);
+}
