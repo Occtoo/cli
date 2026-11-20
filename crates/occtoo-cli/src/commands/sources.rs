@@ -3,8 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Subcommand, ValueEnum};
-use comfy_table::presets::UTF8_FULL_CONDENSED;
-use comfy_table::{ContentArrangement, Table};
+use comfy_table::Table;
 use occtoo::{
     Client, NewSource, PropertyDefinition, PropertyType, Source, SourceChanges, SourceFilter,
     SourceProperty, SourceStatus, SourceType,
@@ -14,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::auth;
 use crate::Endpoints;
+use crate::output::{Output, print_json, table};
 
 const PICK_LIMIT: usize = 500;
 const PICK_ROWS: usize = 15;
@@ -104,12 +104,6 @@ pub enum SourcesCommand {
         #[arg(long, short, value_enum)]
         output: Option<Output>,
     },
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-pub enum Output {
-    Table,
-    Json,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -603,23 +597,6 @@ fn print_source(source: &Source, output: Option<Output>) -> Result<()> {
             Ok(())
         }
     }
-}
-
-fn print_json(value: &impl Serialize) -> Result<()> {
-    println!(
-        "{}",
-        serde_json::to_string_pretty(value).context("could not encode the output")?
-    );
-    Ok(())
-}
-
-fn table(header: &[&str]) -> Table {
-    let mut table = Table::new();
-    table
-        .load_style(UTF8_FULL_CONDENSED)
-        .set_content_arrangement(ContentArrangement::Dynamic)
-        .set_header(header.to_vec());
-    table
 }
 
 fn sources_table(sources: &[Source]) -> Table {

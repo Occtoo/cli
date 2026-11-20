@@ -28,6 +28,7 @@ keychain.
 occtoo auth login     # sign in through the browser
 occtoo auth status    # show which credentials are in use and check them against the API
 occtoo auth logout    # remove the stored session
+occtoo whoami         # user, organization and roles, read from the access token
 ```
 
 ## Sources
