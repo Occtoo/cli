@@ -8,12 +8,12 @@ use occtoo::{
     Client, NewSource, PropertyDefinition, PropertyType, Source, SourceChanges, SourceFilter,
     SourceProperty, SourceStatus, SourceType,
 };
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::auth;
 use crate::Endpoints;
-use crate::output::{Output, print_json, table};
+use crate::input::{can_prompt, confirmed, json_input};
+use crate::output::{Output, print_json, short_time, table};
 
 const PICK_LIMIT: usize = 500;
 const PICK_ROWS: usize = 15;
@@ -104,6 +104,61 @@ pub enum SourcesCommand {
         #[arg(long, short, value_enum)]
         output: Option<Output>,
     },
+    /// Add, change and remove the properties of a source
+    #[command(subcommand)]
+    Properties(PropertiesCommand),
+    /// List the folders of a source
+    Folders {
+        /// Source id
+        id: String,
+        /// Only the folders directly inside the folder with this id
+        #[arg(long)]
+        parent: Option<String>,
+        /// Maximum number of folders to return
+        #[arg(long, default_value_t = 1000, value_parser = clap::value_parser!(u32).range(1..))]
+        limit: u32,
+        /// Output format
+        #[arg(long, short, value_enum)]
+        output: Option<Output>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum PropertiesCommand {
+    /// Create a property, or change it when it exists: prompts in a terminal, or JSON through
+    /// --file or stdin
+    #[command(
+        after_help = "JSON input, every field optional. A field left out stays as it is; a new property \
+        without displayName is named after its id:\n  \
+        {\"displayName\": \"Tags\", \"type\": \"List\", \"delimiter\": \",\", \"description\": \"...\"}\n\n\
+        Property types: Text, LocalizedText, List, LocalizedList, Boolean, Integer, Decimal, \
+        Timestamp, Wildcard\n\
+        Changing the type re-indexes the stored values in the background.\n\n\
+        Examples:\n  \
+        echo '{\"type\": \"Decimal\"}' | occtoo sources properties set products price"
+    )]
+    Set {
+        /// Source id
+        source: String,
+        /// Property id
+        property: String,
+        /// Read the property from this JSON file
+        #[arg(long, short)]
+        file: Option<PathBuf>,
+        /// Output format
+        #[arg(long, short, value_enum)]
+        output: Option<Output>,
+    },
+    /// Delete a property and its values
+    Delete {
+        /// Source id
+        source: String,
+        /// Property id
+        property: String,
+        /// Delete without asking
+        #[arg(long, short)]
+        yes: bool,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -153,6 +208,17 @@ struct CreateInput {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct PropertyInput {
     id: String,
+    display_name: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<PropertyType>,
+    delimiter: Option<String>,
+    description: Option<String>,
+}
+
+/// What `properties set` reads from JSON.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct PropertyChanges {
     display_name: Option<String>,
     #[serde(rename = "type")]
     kind: Option<PropertyType>,
@@ -211,7 +277,116 @@ pub async fn run(command: SourcesCommand, endpoints: &Endpoints) -> Result<()> {
         SourcesCommand::Edit { id, file, output } => {
             edit(endpoints, id, file.as_deref(), output).await
         }
+        SourcesCommand::Properties(PropertiesCommand::Set {
+            source,
+            property,
+            file,
+            output,
+        }) => set_property(endpoints, &source, &property, file.as_deref(), output).await,
+        SourcesCommand::Properties(PropertiesCommand::Delete {
+            source,
+            property,
+            yes,
+        }) => delete_property(endpoints, &source, &property, yes).await,
+        SourcesCommand::Folders {
+            id,
+            parent,
+            limit,
+            output,
+        } => folders(endpoints, &id, parent.as_deref(), limit as usize, output).await,
     }
+}
+
+async fn set_property(
+    endpoints: &Endpoints,
+    source_id: &str,
+    property_id: &str,
+    file: Option<&Path>,
+    output: Option<Output>,
+) -> Result<()> {
+    let from_json: Option<PropertyChanges> = json_input(file)?;
+    if from_json.as_ref().and_then(|changes| changes.kind) == Some(PropertyType::Unknown) {
+        bail!("unknown property type; see --help for the property types");
+    }
+    let client = auth::client(endpoints).await?;
+    let current = match client.source_property(source_id, property_id).await {
+        Ok(property) => Some(property),
+        Err(occtoo::Error::Api { status, .. }) if status.as_u16() == 404 => None,
+        Err(error) => return Err(error.into()),
+    };
+    let current_name = current
+        .as_ref()
+        .map(|property| property.display_name.clone());
+    let definition = match from_json {
+        Some(changes) => PropertyDefinition {
+            display_name: changes
+                .display_name
+                .or(current_name)
+                .unwrap_or_else(|| property_id.to_owned()),
+            kind: changes.kind,
+            delimiter: changes.delimiter,
+            description: changes.description,
+        },
+        None => prompt_definition(property_id, current.as_ref())?,
+    };
+    let property = client
+        .upsert_source_property(source_id, property_id, &definition)
+        .await?;
+    eprintln!("Saved property {}", property.id);
+    match output {
+        Some(Output::Json) => print_json(&property),
+        _ => {
+            println!("{}", property_table(&property));
+            Ok(())
+        }
+    }
+}
+
+async fn delete_property(
+    endpoints: &Endpoints,
+    source_id: &str,
+    property_id: &str,
+    yes: bool,
+) -> Result<()> {
+    let client = auth::client(endpoints).await?;
+    let question =
+        format!("Delete property `{property_id}` of source `{source_id}` and its values?");
+    if !confirmed(&question, yes)? {
+        eprintln!("Nothing deleted");
+        return Ok(());
+    }
+    client
+        .delete_source_property(source_id, property_id)
+        .await?;
+    eprintln!("Deleted property {property_id}");
+    Ok(())
+}
+
+async fn folders(
+    endpoints: &Endpoints,
+    id: &str,
+    parent_id: Option<&str>,
+    limit: usize,
+    output: Option<Output>,
+) -> Result<()> {
+    let folders = auth::client(endpoints)
+        .await?
+        .list_source_folders(id, parent_id, limit)
+        .await?;
+    if let Some(Output::Json) = output {
+        return print_json(&folders);
+    }
+    let mut table = table(&["Path", "Name", "Id", "Updated (UTC)"]);
+    table.add_rows(folders.iter().map(|folder| {
+        vec![
+            folder.path.clone(),
+            folder.display_name.clone(),
+            folder.id.clone(),
+            short_time(&folder.updated_at),
+        ]
+    }));
+    println!("{table}");
+    Ok(())
 }
 
 async fn list(
@@ -360,23 +535,6 @@ async fn edit(
     print_source(&source, output)
 }
 
-/// Reads the JSON body of a create or edit: from `file`, else from piped stdin. `None` in a
-/// terminal, where the caller asks instead.
-fn json_input<T: DeserializeOwned>(file: Option<&Path>) -> Result<Option<T>> {
-    let text = match file {
-        Some(path) => std::fs::read_to_string(path)
-            .with_context(|| format!("could not read {}", path.display()))?,
-        None if std::io::stdin().is_terminal() => return Ok(None),
-        None => std::io::read_to_string(std::io::stdin()).context("could not read stdin")?,
-    };
-    if text.trim().is_empty() {
-        bail!("no input: pipe a JSON document to stdin or pass --file <PATH>");
-    }
-    serde_json::from_str(&text)
-        .map(Some)
-        .context("the JSON input does not fit this command; see --help for the expected fields")
-}
-
 fn prompt_create() -> Result<CreateInput> {
     cliclack::intro("Create a source")?;
     let id: String = cliclack::input("Id").placeholder("products").interact()?;
@@ -416,26 +574,46 @@ fn prompt_property() -> Result<PropertyInput> {
     let id: String = cliclack::input("Property id")
         .placeholder("sku")
         .interact()?;
-    let name: String = cliclack::input("Property name")
-        .default_input(&id)
+    let definition = prompt_definition(&id, None)?;
+    Ok(PropertyInput {
+        id,
+        display_name: Some(definition.display_name),
+        kind: definition.kind,
+        delimiter: definition.delimiter,
+        description: None,
+    })
+}
+
+/// Asks for the name, type and delimiter of a property, starting from what it has now.
+fn prompt_definition(id: &str, current: Option<&SourceProperty>) -> Result<PropertyDefinition> {
+    let display_name: String = cliclack::input("Property name")
+        .default_input(current.map_or(id, |property| &property.display_name))
         .interact()?;
     let kind = PROPERTY_TYPES
         .iter()
         .fold(cliclack::select("Property type"), |select, (kind, hint)| {
             select.item(*kind, kind, hint)
         })
+        .initial_value(
+            current
+                .and_then(|property| property.kind)
+                .unwrap_or(PropertyType::Text),
+        )
         .interact()?;
     let delimiter = match kind {
         PropertyType::List | PropertyType::LocalizedList => Some(
             cliclack::input("List delimiter")
-                .default_input(",")
+                .default_input(
+                    current
+                        .and_then(|property| property.delimiter.as_deref())
+                        .unwrap_or(","),
+                )
                 .interact()?,
         ),
         _ => None,
     };
-    Ok(PropertyInput {
-        id,
-        display_name: Some(name),
+    Ok(PropertyDefinition {
+        display_name,
         kind: Some(kind),
         delimiter,
         description: None,
@@ -497,10 +675,6 @@ fn pick(sources: &[Source]) -> Result<&Source> {
     sources
         .get(index)
         .context("the selected source is no longer in the list")
-}
-
-fn can_prompt() -> bool {
-    std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
 }
 
 async fn print_details(client: &Client, source: &Source, output: Option<Output>) -> Result<()> {
@@ -668,14 +842,6 @@ fn property_table(property: &SourceProperty) -> Table {
     table
 }
 
-// ponytail: cuts an RFC 3339 timestamp to minutes and assumes it is UTC, which is what the API
-// returns. Parse it with a date library if timestamps with other offsets ever appear.
-fn short_time(timestamp: &str) -> String {
-    timestamp
-        .get(..16)
-        .map_or_else(|| timestamp.to_owned(), |minutes| minutes.replace('T', " "))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -758,11 +924,5 @@ mod tests {
     fn definition_without_display_name_uses_the_id() {
         let input = create_input(r#"{"id":"s","name":"S","properties":[{"id":"sku"}]}"#).unwrap();
         assert_eq!(input.properties[0].definition().display_name, "sku");
-    }
-
-    #[test]
-    fn short_time_rfc3339_is_cut_to_minutes() {
-        assert_eq!(short_time("2026-11-19T20:58:35.123Z"), "2026-11-19 20:58");
-        assert_eq!(short_time("soon"), "soon");
     }
 }

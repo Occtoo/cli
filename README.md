@@ -61,6 +61,79 @@ A new source can carry its properties, in the prompts or in the JSON:
 }
 ```
 
+Properties and folders of an existing source:
+
+```bash
+echo '{"type": "Decimal"}' | occtoo sources properties set products price   # creates or changes
+occtoo sources properties delete products price     # asks first; --yes in a script
+occtoo sources folders media                        # every folder, by path
+```
+
+## Applications
+
+An application is a client id and secret that a program signs in with, and a list of what it may
+reach. `occtoo apps` is short for `occtoo applications`.
+
+```bash
+occtoo applications list --tag web
+occtoo applications show <ID>
+occtoo applications access                 # what an application can be given access to
+occtoo applications create                 # prompts; prints the client secret, this once only
+echo '{"name": "Storefront", "scopeKeys": ["..."]}' | occtoo applications create --output json
+echo '{"tags": ["web", "eu"]}' | occtoo applications edit <ID>   # fields left out stay as they are
+occtoo applications delete <ID>            # asks first; --yes in a script
+```
+
+## Managed tags
+
+A managed tag is a list of values, plain or translated, that the organization maintains.
+`occtoo tags` is short for `occtoo managed-tags`.
+
+```bash
+occtoo managed-tags list --type text
+occtoo managed-tags show <ID>              # the tag and its values
+echo '{"displayName": "Colors", "type": "Text"}' | occtoo managed-tags create
+echo '{"displayName": "Colours"}' | occtoo managed-tags edit <ID>
+occtoo managed-tags delete <ID>
+
+occtoo managed-tags values list <TAG>
+echo '{"key": "red", "value": {"singleValue": "Red"}}' | occtoo managed-tags values create <TAG>
+echo '{"order": 2}' | occtoo managed-tags values edit <TAG> red
+occtoo managed-tags values delete <TAG> red
+```
+
+## Lifecycles
+
+A lifecycle is a list of steps, each with rules, that tells how far an entry of a card has come:
+which step it is stuck at and which rules it fails. The API has no call that lists cards, so the
+card definition id is always an argument.
+
+A definition is one JSON document, too large for prompts: `create`, `edit` and `preview` read it
+from `--file` or stdin. `occtoo lifecycles create --help` shows an example.
+
+```bash
+occtoo lifecycles list <CARD> --state ready
+occtoo lifecycles show <ID>                        # state, and the steps of the pending definition
+occtoo lifecycles preview <CARD> --file definition.json --sample-size 50   # saves nothing
+occtoo lifecycles create <CARD> --file definition.json                     # saves a draft
+occtoo lifecycles activate <ID>                    # waits until existing entries are assessed
+occtoo lifecycles revision <ID> <REVISION>         # a definition that was activated
+occtoo lifecycles delete <ID>                      # asks first; --yes in a script
+```
+
+Changing an active lifecycle goes through a pending definition, which does nothing until it is
+activated:
+
+```bash
+occtoo lifecycles show <ID> --output json | jq .pendingDefinition > definition.json
+occtoo lifecycles edit <ID> --file definition.json   # replaces the pending definition
+occtoo lifecycles activate <ID>                      # or: occtoo lifecycles discard <ID>
+```
+
+`edit`, `activate`, `discard` and `delete` read the lifecycle right before they act and send its
+version along (`If-Match`). `edit` replaces the whole pending definition, including what someone
+else saved after you ran `show`.
+
 ## Events
 
 Watch events live. The stream reconnects by itself and continues after the last event it showed.
@@ -70,6 +143,22 @@ occtoo events subscribe
 occtoo events subscribe --filter 'type eq "source.updated" and sourceId eq "products"'
 occtoo events subscribe --output json | jq .data     # one JSON document per line
 ```
+
+## Demo data
+
+Fill an organization with realistic data to try Occtoo out. A profile is a
+kind of customer: `ecommerce` has products, variants, prices and stock, `marketing` has customers,
+campaigns and orders. Every source id starts with `demo`, and the entries are the same on every
+run, so seeding again overwrites instead of duplicating.
+
+```bash
+occtoo demo list                                    # profiles, their sources and properties
+occtoo demo seed                                    # pick a profile, choose entries per source
+echo '{"entries": {"demoProducts": 50}}' | occtoo demo seed ecommerce
+```
+
+`seed` refuses to write to a source with one of those ids that it did not create itself. There is
+no cleanup command yet: the API cannot purge the entries of a source.
 
 ## Shell completion
 

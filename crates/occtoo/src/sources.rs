@@ -2,6 +2,7 @@ use std::fmt;
 
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::client::NoFilter;
 use crate::{Client, Error};
@@ -96,6 +97,35 @@ pub struct SourceProperty {
     pub state: String,
 }
 
+/// A folder of a source. Every source has a root folder that the system keeps.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceFolder {
+    /// Identifier of the folder.
+    pub id: String,
+    /// The folder it is in. `None` for the root folder.
+    pub parent_id: Option<String>,
+    /// Display name.
+    pub display_name: String,
+    /// The name as it appears in paths.
+    pub safe_name: String,
+    /// Where the folder is, from the root down.
+    pub path: String,
+    /// Whether the system keeps the folder, as it does the root.
+    pub is_system: bool,
+    /// When it was created, as an RFC 3339 timestamp.
+    pub created_at: String,
+    /// When it was last changed, as an RFC 3339 timestamp.
+    pub updated_at: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FolderFilter<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent_id: Option<&'a str>,
+}
+
 /// Which sources to list. An empty filter lists all of them.
 #[derive(Debug, Default, Serialize)]
 pub struct SourceFilter {
@@ -154,6 +184,53 @@ pub struct SourceChanges {
     pub description: Option<String>,
 }
 
+/// An entry of a source: its id and the values to write.
+#[derive(Debug, Clone, Serialize)]
+pub struct SourceEntry {
+    /// Identifier of the entry, unique in the source.
+    pub id: String,
+    /// The values to write. Properties left out keep their current value.
+    pub properties: Vec<EntryValue>,
+}
+
+/// One value of an entry.
+#[derive(Debug, Clone, Serialize)]
+pub struct EntryValue {
+    /// Id of the property the value belongs to.
+    pub id: String,
+    /// A string, number, boolean, null or list of strings, matching the type of the property.
+    pub value: Value,
+    /// Language of the value. Required for localized properties, `None` for the others.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+}
+
+/// The answer to accepted entries. They are processed in the background.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IngestReceipt {
+    /// Identifies the batch in the processing that follows.
+    pub correlation_id: String,
+    /// How many entries were accepted. A request is accepted as a whole or not at all.
+    pub accepted_entry_count: usize,
+}
+
+#[derive(Serialize)]
+struct Ingest<'a> {
+    entries: &'a [SourceEntry],
+}
+
+#[derive(Serialize)]
+struct Removal<'a> {
+    entries: Vec<RemovedEntry<'a>>,
+}
+
+#[derive(Serialize)]
+struct RemovedEntry<'a> {
+    id: &'a str,
+    delete: bool,
+}
+
 impl Client {
     /// Lists the sources that match `filter`, at most `max` of them.
     pub async fn list_sources(
@@ -194,6 +271,74 @@ impl Client {
     ) -> Result<SourceProperty, Error> {
         let segments = ["v1", "sources", source_id, "properties", property_id];
         self.json(self.request(Method::PUT, &segments).json(definition))
+            .await
+    }
+
+    /// Writes entries to a source: new ones are created, existing ones get the values given.
+    ///
+    /// Values are checked against the property types before anything is accepted. The
+    /// organization has a ceiling on entries per request; split larger sets into several calls.
+    pub async fn ingest_source_entries(
+        &self,
+        source_id: &str,
+        entries: &[SourceEntry],
+    ) -> Result<IngestReceipt, Error> {
+        self.json(
+            self.request(Method::POST, &["v1", "sources", source_id])
+                .json(&Ingest { entries }),
+        )
+        .await
+    }
+
+    /// Deletes entries of a source by id. Ids that do not exist are ignored.
+    pub async fn delete_source_entries(
+        &self,
+        source_id: &str,
+        entry_ids: &[String],
+    ) -> Result<IngestReceipt, Error> {
+        let entries = entry_ids
+            .iter()
+            .map(|id| RemovedEntry { id, delete: true })
+            .collect();
+        self.json(
+            self.request(Method::POST, &["v1", "sources", source_id])
+                .json(&Removal { entries }),
+        )
+        .await
+    }
+
+    /// Reads one property of a source.
+    pub async fn source_property(
+        &self,
+        source_id: &str,
+        property_id: &str,
+    ) -> Result<SourceProperty, Error> {
+        let segments = ["v1", "sources", source_id, "properties", property_id];
+        self.json(self.request(Method::GET, &segments)).await
+    }
+
+    /// Deletes a property of a source. Its values are removed in the background.
+    pub async fn delete_source_property(
+        &self,
+        source_id: &str,
+        property_id: &str,
+    ) -> Result<(), Error> {
+        let segments = ["v1", "sources", source_id, "properties", property_id];
+        self.send(self.request(Method::DELETE, &segments))
+            .await
+            .map(|_| ())
+    }
+
+    /// Lists the folders of a source ordered by path, root included, at most `max` of them.
+    /// With `parent_id`, only the folders directly inside that folder.
+    pub async fn list_source_folders(
+        &self,
+        id: &str,
+        parent_id: Option<&str>,
+        max: usize,
+    ) -> Result<Vec<SourceFolder>, Error> {
+        let filter = FolderFilter { parent_id };
+        self.pages(&["v1", "sources", id, "folders"], &filter, max)
             .await
     }
 
