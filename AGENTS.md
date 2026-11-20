@@ -76,6 +76,13 @@ cargo test
   output pipes cleanly.
 - Every command works without a terminal. Never prompt when stdin is not a TTY: fail with a message
   that names the flag or environment variable to set.
+- A command that writes (create, edit) takes its input two ways and no others: prompts in a
+  terminal, or a JSON document through `--file` or piped stdin. The JSON has the API's field names
+  and is rejected on an unknown field, so scripts and agents fail loudly on a typo.
+- A command that reads prints for people by default and takes `--output json` for machines. The
+  JSON keeps the API's field names; changing it is a breaking change.
+- An interactive picker or prompt is only a shortcut: everything it does is reachable with
+  arguments, `--output` and JSON input.
 - Flags are `--kebab-case`. Environment variables are `OCCTOO_*`.
 - Error messages say what failed and what to do next, and include the trace id of the failed request.
 

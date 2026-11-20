@@ -9,7 +9,12 @@
 mod auth;
 mod client;
 mod error;
+mod sources;
 
 pub use auth::{AUTH_URL, Authority, Credential, DeviceCode, Session};
 pub use client::{API_URL, Client, http_client};
 pub use error::Error;
+pub use sources::{
+    NewSource, PropertyDefinition, PropertyType, Source, SourceChanges, SourceFilter,
+    SourceProperty, SourceStatus, SourceType,
+};

@@ -30,6 +30,36 @@ occtoo auth status    # show which credentials are in use and check them against
 occtoo auth logout    # remove the stored session
 ```
 
+## Sources
+
+```bash
+occtoo sources list                     # in a terminal: type to filter, Enter shows the source
+occtoo sources list --name chair --type media --output json
+occtoo sources show products            # the source and its properties; long lists are searchable
+occtoo sources create                   # answer prompts
+occtoo sources edit products            # answer prompts, current values filled in
+```
+
+Create and edit also take JSON, from a file or stdin, so scripts and agents can drive them:
+
+```bash
+echo '{"id": "products", "name": "Products", "type": "Generic"}' | occtoo sources create --output json
+occtoo sources edit products --file changes.json
+```
+
+A new source can carry its properties, in the prompts or in the JSON:
+
+```json
+{
+  "id": "products",
+  "name": "Products",
+  "properties": [
+    { "id": "sku", "displayName": "SKU", "type": "Text" },
+    { "id": "tags", "type": "List", "delimiter": "," }
+  ]
+}
+```
+
 ## Shell completion
 
 ```bash

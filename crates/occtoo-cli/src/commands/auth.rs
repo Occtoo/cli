@@ -1,11 +1,15 @@
+use std::io::IsTerminal;
+
 use anyhow::{Result, bail};
 use clap::Subcommand;
-use occtoo::{Authority, Client};
+use occtoo::{Authority, Client, Credential, Session, SourceFilter};
 
 use crate::Endpoints;
 use crate::credentials::{self, CLIENT_ID, Source};
 
 const PRODUCT: &str = concat!("occtoo-cli/", env!("CARGO_PKG_VERSION"));
+const NOT_SIGNED_IN: &str = "not signed in: run `occtoo auth login`, or set OCCTOO_API_KEY, \
+                             or set OCCTOO_CLIENT_ID and OCCTOO_CLIENT_SECRET";
 
 #[derive(Subcommand)]
 pub enum AuthCommand {
@@ -25,8 +29,27 @@ pub async fn run(command: AuthCommand, endpoints: &Endpoints) -> Result<()> {
     }
 }
 
+/// Builds the API client every other command uses. Signs the user in through the browser when
+/// no credential is configured and there is a terminal to do it in.
+pub async fn client(endpoints: &Endpoints) -> Result<Client> {
+    let http = occtoo::http_client(PRODUCT)?;
+    let authority = Authority::new(http.clone(), endpoints.auth_url.clone());
+    let credential = match credentials::resolve(&authority, source_from_env()?).await? {
+        Some(credential) => credential,
+        None if std::io::stdin().is_terminal() => {
+            Credential::Bearer(sign_in(&authority).await?.access_token)
+        }
+        None => bail!(NOT_SIGNED_IN),
+    };
+    Ok(Client::new(http, &endpoints.api_url, credential)?)
+}
+
 async fn login(endpoints: &Endpoints) -> Result<()> {
     let authority = Authority::new(occtoo::http_client(PRODUCT)?, endpoints.auth_url.clone());
+    sign_in(&authority).await.map(|_| ())
+}
+
+async fn sign_in(authority: &Authority) -> Result<Session> {
     cliclack::intro("Sign in to Occtoo")?;
     let code = authority.start_device_login(CLIENT_ID).await?;
     let url = code
@@ -46,7 +69,7 @@ async fn login(endpoints: &Endpoints) -> Result<()> {
             spinner.stop("Confirmed");
             credentials::save_session(&session)?;
             cliclack::outro("Signed in")?;
-            Ok(())
+            Ok(session)
         }
         Err(error) => {
             spinner.error("Sign-in failed");
@@ -68,23 +91,24 @@ fn logout() -> Result<()> {
 async fn status(endpoints: &Endpoints) -> Result<()> {
     let http = occtoo::http_client(PRODUCT)?;
     let authority = Authority::new(http.clone(), endpoints.auth_url.clone());
-    let source = credentials::source(
-        env("OCCTOO_CLIENT_ID"),
-        env("OCCTOO_CLIENT_SECRET"),
-        env("OCCTOO_API_KEY"),
-    )?;
+    let source = source_from_env()?;
     let description = describe(&source);
     let Some(credential) = credentials::resolve(&authority, source).await? else {
-        bail!(
-            "not signed in: run `occtoo auth login`, or set OCCTOO_API_KEY, \
-             or set OCCTOO_CLIENT_ID and OCCTOO_CLIENT_SECRET"
-        );
+        bail!(NOT_SIGNED_IN);
     };
-    Client::new(http, endpoints.api_url.clone(), credential)
-        .get("/v1/sources?limit=1")
+    Client::new(http, &endpoints.api_url, credential)?
+        .list_sources(&SourceFilter::default(), 1)
         .await?;
     println!("Authenticated {description}");
     Ok(())
+}
+
+fn source_from_env() -> Result<Source> {
+    credentials::source(
+        env("OCCTOO_CLIENT_ID"),
+        env("OCCTOO_CLIENT_SECRET"),
+        env("OCCTOO_API_KEY"),
+    )
 }
 
 fn describe(source: &Source) -> String {

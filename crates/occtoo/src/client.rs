@@ -1,4 +1,6 @@
-use reqwest::{Method, RequestBuilder, Response};
+use reqwest::{Method, RequestBuilder, Response, Url};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 use crate::{Credential, Error};
 
@@ -6,6 +8,7 @@ use crate::{Credential, Error};
 pub const API_URL: &str = "https://api.occtoo.com";
 
 const SERVICE: &str = "the Occtoo API";
+const PAGE_SIZE: usize = 100;
 
 /// Creates the HTTP client that every request goes through.
 ///
@@ -33,46 +36,68 @@ fn traceparent(trace_id: u128, span_id: u64) -> String {
 /// Authenticated client for the Occtoo API.
 pub struct Client {
     http: reqwest::Client,
-    base_url: String,
+    base_url: Url,
     credential: Credential,
     trace_id: u128,
 }
 
+#[derive(Deserialize)]
+struct Page<T> {
+    items: Vec<T>,
+    after: Option<String>,
+}
+
+/// Query of a collection that has no filter.
+#[derive(Serialize)]
+pub(crate) struct NoFilter {}
+
+#[derive(Serialize)]
+struct Paging<'a> {
+    limit: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    after: Option<&'a str>,
+}
+
 impl Client {
-    /// Creates a client that sends `credential` with every request to `base_url`.
-    pub fn new(http: reqwest::Client, base_url: String, credential: Credential) -> Self {
-        Self {
+    /// Creates a client that sends `credential` with every request to `base_url`, normally
+    /// [`API_URL`].
+    pub fn new(
+        http: reqwest::Client,
+        base_url: &str,
+        credential: Credential,
+    ) -> Result<Self, Error> {
+        let base_url = Url::parse(base_url)
+            .ok()
+            .filter(|url| !url.cannot_be_a_base())
+            .ok_or_else(|| Error::InvalidUrl(base_url.to_owned()))?;
+        Ok(Self {
             http,
             base_url,
             credential,
             trace_id: fastrand::u128(1..),
+        })
+    }
+
+    /// Starts a request with credentials and trace context attached. Each of `segments` is one
+    /// path segment and is percent-encoded, so an id can never change the path.
+    pub(crate) fn request(&self, method: Method, segments: &[&str]) -> RequestBuilder {
+        let mut url = self.base_url.clone();
+        if let Ok(mut path) = url.path_segments_mut() {
+            path.pop_if_empty().extend(segments);
         }
-    }
-
-    /// Sends a `GET` request to `path`, which starts with `/` and may carry a query string.
-    pub async fn get(&self, path: &str) -> Result<Response, Error> {
-        self.send(self.request(Method::GET, path)).await
-    }
-
-    fn request(&self, method: Method, path: &str) -> RequestBuilder {
-        let request = self
-            .http
-            .request(method, format!("{}{path}", self.base_url))
-            .header(
-                "traceparent",
-                traceparent(self.trace_id, fastrand::u64(1..)),
-            );
+        let request = self.http.request(method, url).header(
+            "traceparent",
+            traceparent(self.trace_id, fastrand::u64(1..)),
+        );
         match &self.credential {
             Credential::ApiKey(key) => request.header("x-api-key", key),
             Credential::Bearer(token) => request.bearer_auth(token),
         }
     }
 
-    async fn send(&self, request: RequestBuilder) -> Result<Response, Error> {
-        let response = request.send().await.map_err(|source| Error::Unreachable {
-            service: SERVICE,
-            source,
-        })?;
+    /// Sends a request. A non-success status becomes [`Error::Api`].
+    pub(crate) async fn send(&self, request: RequestBuilder) -> Result<Response, Error> {
+        let response = request.send().await.map_err(not_reached)?;
         let status = response.status();
         if status.is_success() {
             return Ok(response);
@@ -82,6 +107,59 @@ impl Client {
             trace_id: format!("{:032x}", self.trace_id),
             body: response.text().await.unwrap_or_default(),
         })
+    }
+
+    /// Sends a request and reads the JSON answer.
+    pub(crate) async fn json<T: DeserializeOwned>(
+        &self,
+        request: RequestBuilder,
+    ) -> Result<T, Error> {
+        let body = self
+            .send(request)
+            .await?
+            .text()
+            .await
+            .map_err(not_reached)?;
+        serde_json::from_str(&body).map_err(|source| Error::UnexpectedResponse {
+            service: SERVICE,
+            source,
+        })
+    }
+
+    /// Reads a cursor-paged collection until it ends or `max` items are collected.
+    pub(crate) async fn pages<T: DeserializeOwned>(
+        &self,
+        segments: &[&str],
+        filter: &impl Serialize,
+        max: usize,
+    ) -> Result<Vec<T>, Error> {
+        let mut items: Vec<T> = Vec::new();
+        let mut after: Option<String> = None;
+        while items.len() < max {
+            let paging = Paging {
+                limit: (max - items.len()).min(PAGE_SIZE),
+                after: after.as_deref(),
+            };
+            let request = self
+                .request(Method::GET, segments)
+                .query(filter)
+                .query(&paging);
+            let page: Page<T> = self.json(request).await?;
+            items.extend(page.items);
+            after = page.after;
+            if after.is_none() {
+                break;
+            }
+        }
+        items.truncate(max);
+        Ok(items)
+    }
+}
+
+fn not_reached(source: reqwest::Error) -> Error {
+    Error::Unreachable {
+        service: SERVICE,
+        source,
     }
 }
 
@@ -95,5 +173,20 @@ mod tests {
             traceparent(0xabc, 0x1),
             "00-00000000000000000000000000000abc-0000000000000001-01"
         );
+    }
+
+    #[test]
+    fn request_id_with_slash_stays_one_path_segment() {
+        let client = Client::new(
+            reqwest::Client::new(),
+            "https://api.example.test",
+            Credential::ApiKey("key".to_owned()),
+        )
+        .unwrap();
+        let request = client
+            .request(Method::GET, &["v1", "sources", "a/../b?c"])
+            .build()
+            .unwrap();
+        assert_eq!(request.url().path(), "/v1/sources/a%2F..%2Fb%3Fc");
     }
 }
