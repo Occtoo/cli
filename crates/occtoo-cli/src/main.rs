@@ -5,6 +5,7 @@ mod commands {
     pub mod events;
     pub mod lifecycles;
     pub mod managed_tags;
+    pub mod media;
     pub mod sources;
 }
 mod credentials;
@@ -12,6 +13,7 @@ mod identity;
 mod input;
 mod output;
 mod profiles;
+mod upload;
 
 use std::process::ExitCode;
 
@@ -69,6 +71,9 @@ enum Command {
     /// Manage managed tags and their values
     #[command(subcommand, visible_alias = "tags")]
     ManagedTags(commands::managed_tags::ManagedTagsCommand),
+    /// Upload files to media sources and convert images
+    #[command(subcommand)]
+    Media(commands::media::MediaCommand),
     /// Create, change and look at sources
     #[command(subcommand)]
     Sources(commands::sources::SourcesCommand),
@@ -104,6 +109,7 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Events(command) => commands::events::run(command, &cli.endpoints).await,
         Command::Lifecycles(command) => commands::lifecycles::run(command, &cli.endpoints).await,
         Command::ManagedTags(command) => commands::managed_tags::run(command, &cli.endpoints).await,
+        Command::Media(command) => commands::media::run(command, &cli.endpoints).await,
         Command::Sources(command) => commands::sources::run(command, &cli.endpoints).await,
         Command::Whoami { output } => commands::auth::whoami(&cli.endpoints, output).await,
         Command::Completions { shell } => {

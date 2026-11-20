@@ -60,6 +60,15 @@ pub enum Error {
         /// Response body as text, normally a problem details JSON document.
         body: String,
     },
+
+    /// File storage refused an upload or a download through a signed address.
+    #[error("file storage returned {status}: {}", .body.trim())]
+    Storage {
+        /// HTTP status of the answer.
+        status: StatusCode,
+        /// Response body as text.
+        body: String,
+    },
 }
 
 impl Error {
@@ -68,7 +77,7 @@ impl Error {
     pub fn is_retryable(&self) -> bool {
         match self {
             Error::Unreachable { .. } | Error::StreamInterrupted(_) => true,
-            Error::Api { status, .. } => {
+            Error::Api { status, .. } | Error::Storage { status, .. } => {
                 status.is_server_error() || *status == StatusCode::TOO_MANY_REQUESTS
             }
             _ => false,

@@ -8,6 +8,7 @@ use crate::{Credential, Error};
 pub const API_URL: &str = "https://api.occtoo.com";
 
 const SERVICE: &str = "the Occtoo API";
+const STORAGE: &str = "file storage";
 const PAGE_SIZE: usize = 100;
 
 /// Creates the HTTP client that every request goes through.
@@ -75,6 +76,43 @@ impl Client {
             base_url,
             credential,
             trace_id: fastrand::u128(1..),
+        })
+    }
+
+    /// Uploads `content` to a signed address the API handed out, such as
+    /// [`UploadLink::upload_url`](crate::UploadLink::upload_url). The bytes go straight to file
+    /// storage, and the credential is not sent along.
+    // ponytail: the whole file is in memory while it is sent. Stream it from disk if uploads of
+    // multi-gigabyte files become a use case.
+    pub async fn upload(&self, url: &str, content: Vec<u8>) -> Result<(), Error> {
+        let request = self
+            .http
+            .put(url)
+            .header("x-ms-blob-type", "BlockBlob")
+            .body(content);
+        self.storage(request).await.map(|_| ())
+    }
+
+    /// Fetches the bytes behind a signed address the API handed out, such as
+    /// [`ConvertedImage::url`](crate::ConvertedImage::url). The credential is not sent along.
+    pub async fn download(&self, url: &str) -> Result<Vec<u8>, Error> {
+        self.storage(self.http.get(url))
+            .await?
+            .bytes()
+            .await
+            .map(|bytes| bytes.to_vec())
+            .map_err(storage_not_reached)
+    }
+
+    async fn storage(&self, request: RequestBuilder) -> Result<Response, Error> {
+        let response = request.send().await.map_err(storage_not_reached)?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(response);
+        }
+        Err(Error::Storage {
+            status,
+            body: response.text().await.unwrap_or_default(),
         })
     }
 
@@ -153,6 +191,13 @@ impl Client {
         }
         items.truncate(max);
         Ok(items)
+    }
+}
+
+fn storage_not_reached(source: reqwest::Error) -> Error {
+    Error::Unreachable {
+        service: STORAGE,
+        source,
     }
 }
 

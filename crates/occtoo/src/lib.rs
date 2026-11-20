@@ -7,17 +7,22 @@
 #![warn(missing_docs)]
 
 mod applications;
+mod assets;
 mod auth;
 mod client;
 mod error;
 mod events;
 mod lifecycles;
 mod managed_tags;
+mod media;
 mod sources;
 
 pub use applications::{
     AccessOption, Application, ApplicationFilter, ApplicationSettings, CreatedApplication,
     GrantType, NewApplication,
+};
+pub use assets::{
+    AssetLinks, AssetState, AssetStatus, CompletedAssets, NewAsset, StoredFile, UploadLink,
 };
 pub use auth::{AUTH_URL, Authority, Credential, DeviceCode, Session};
 pub use client::{API_URL, Client, http_client};
@@ -30,6 +35,10 @@ pub use lifecycles::{
 pub use managed_tags::{
     ManagedTag, ManagedTagFilter, ManagedTagSettings, ManagedTagType, ManagedTagValue,
     ManagedTagValueFilter, ManagedTagValueSettings, NewManagedTag, NewManagedTagValue, TagText,
+};
+pub use media::{
+    Conversion, ConversionMode, ConversionParameters, ConversionPreset, ConversionPresetSettings,
+    ConvertedImage, ImageConversion, ImageFormat, NewConversionPreset,
 };
 pub use sources::{
     EntryValue, IngestReceipt, NewSource, PropertyDefinition, PropertyType, Source, SourceChanges,
