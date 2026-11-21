@@ -29,7 +29,7 @@ pub struct Row {
 }
 
 /// A column of a file: the property it fills and, for a `name(language)` header, the language.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Column {
     pub index: usize,
     pub property: String,
@@ -179,6 +179,28 @@ pub fn entry(
                 && columns.iter().all(|column| column.index != index)
         })
         .then(|| "The row has a value in a column without a header.".to_owned());
+    let read = row_values(cells, columns, properties);
+    let errors: Vec<String> = id_error
+        .into_iter()
+        .chain(stray)
+        .chain(read.as_ref().err().into_iter().flatten().cloned())
+        .collect();
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    Ok(SourceEntry {
+        id,
+        properties: read.unwrap_or_default(),
+    })
+}
+
+/// The values a row gives the properties its columns stand for, or every value that does not
+/// fit its property.
+pub fn row_values(
+    cells: &[Value],
+    columns: &[Column],
+    properties: &BTreeMap<String, &SourceProperty>,
+) -> Result<Vec<EntryValue>, Vec<String>> {
     let read: Vec<Result<Vec<EntryValue>, String>> = columns
         .iter()
         .map(|column| {
@@ -190,18 +212,14 @@ pub fn entry(
             )
         })
         .collect();
-    let errors: Vec<String> = id_error
-        .into_iter()
-        .chain(stray)
-        .chain(read.iter().filter_map(|values| values.clone().err()))
+    let errors: Vec<String> = read
+        .iter()
+        .filter_map(|values| values.clone().err())
         .collect();
-    if !errors.is_empty() {
-        return Err(errors);
+    match errors.is_empty() {
+        true => Ok(read.into_iter().flatten().flatten().collect()),
+        false => Err(errors),
     }
-    Ok(SourceEntry {
-        id,
-        properties: read.into_iter().flatten().flatten().collect(),
-    })
 }
 
 /// The values a cell gives its property: one, none for an empty cell of a property the source

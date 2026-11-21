@@ -15,6 +15,7 @@ mod import;
 mod input;
 mod output;
 mod profiles;
+mod rows;
 mod upload;
 
 use std::process::ExitCode;

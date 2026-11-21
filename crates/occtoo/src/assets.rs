@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 
+use crate::sources::EntryValue;
 use crate::{Client, Error};
 
 /// A file to put behind an entry of a media source.
@@ -13,6 +14,11 @@ pub struct NewAsset {
     pub entry_key: String,
     /// Name of the file, as it will appear in its public address.
     pub filename: String,
+    /// Values to set on the entry when registering: a value of `null` clears a property, and a
+    /// property left out keeps its value. The source has to have every property named here.
+    /// Leave empty when confirming an upload.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub properties: Vec<EntryValue>,
 }
 
 /// Where to send the bytes of one asset. The address is signed: whoever has it can upload.
