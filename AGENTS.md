@@ -30,6 +30,8 @@ Two crates under `crates/`:
   - `src/main.rs`: argument definitions (clap) and dispatch. No logic.
   - `src/commands/<noun>.rs`: one file per command noun (`occtoo <noun> <verb>`). The only place
     that talks to the terminal.
+    When a noun grows past about a thousand lines, its arguments and dispatch stay there and a
+    large verb moves to `src/commands/<noun>/<verb>.rs`.
   - `src/credentials.rs`: where the credential comes from, and the session in the OS keychain.
   - `src/input.rs`, `src/output.rs`: what commands share: JSON input and confirmation, tables and
     JSON output.
