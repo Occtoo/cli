@@ -15,6 +15,7 @@ use crate::Endpoints;
 use crate::input::{can_prompt, confirmed, json_input};
 use crate::output::{Output, print_json, short_time, table};
 
+mod entries;
 mod import;
 mod ingest;
 
@@ -186,6 +187,9 @@ pub enum SourcesCommand {
         #[arg(long, short, value_enum)]
         output: Option<Output>,
     },
+    /// Look at and delete single entries of a source
+    #[command(subcommand)]
+    Entries(EntriesCommand),
     /// Add, change and remove the properties of a source
     #[command(subcommand)]
     Properties(PropertiesCommand),
@@ -202,6 +206,40 @@ pub enum SourcesCommand {
         /// Output format
         #[arg(long, short, value_enum)]
         output: Option<Output>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum EntriesCommand {
+    /// Show entries as they are stored, by id
+    #[command(
+        after_help = "The API reads entries by id only: it cannot list a source. What was written a \
+        moment ago may not be there yet, as entries are processed in the background.\n\n\
+        Examples:\n  \
+        occtoo sources entries show products sku-1 sku-2\n  \
+        occtoo sources entries show products sku-1 --output json | jq '.[0].properties'\n  \
+        xargs occtoo sources entries show products < ids.txt"
+    )]
+    Show {
+        /// Source id
+        source: String,
+        /// Entry ids
+        #[arg(required = true)]
+        ids: Vec<String>,
+        /// Output format
+        #[arg(long, short, value_enum)]
+        output: Option<Output>,
+    },
+    /// Delete entries by id
+    Delete {
+        /// Source id
+        source: String,
+        /// Entry ids
+        #[arg(required = true)]
+        ids: Vec<String>,
+        /// Delete without asking
+        #[arg(long, short)]
+        yes: bool,
     },
 }
 
@@ -371,6 +409,14 @@ pub async fn run(command: SourcesCommand, endpoints: &Endpoints) -> Result<()> {
             yes,
             output,
         } => import::run(endpoints, &source, &file, delimiter, yes, output).await,
+        SourcesCommand::Entries(EntriesCommand::Show {
+            source,
+            ids,
+            output,
+        }) => entries::show(endpoints, &source, &ids, output).await,
+        SourcesCommand::Entries(EntriesCommand::Delete { source, ids, yes }) => {
+            entries::delete(endpoints, &source, &ids, yes).await
+        }
         SourcesCommand::Properties(PropertiesCommand::Set {
             source,
             property,

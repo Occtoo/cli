@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use reqwest::{Method, Response};
+use reqwest::{Method, Response, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -59,6 +59,114 @@ pub struct EventStream<'a> {
     retry_delay: Option<Duration>,
 }
 
+/// One page of the events that were kept, oldest first.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventPage {
+    /// The events.
+    pub items: Vec<Event>,
+    /// Cursor to read the next page from.
+    pub after: String,
+    /// Whether more events were there when the page was read.
+    pub has_more: bool,
+    /// How many events match after the cursor, when the count was asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
+}
+
+/// What is kept of the events: where they start and end, and how many there are.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EventsMetadata {
+    /// The oldest event. `None` when there is none.
+    pub first: Option<EventPosition>,
+    /// The newest event. `None` when there is none.
+    pub latest: Option<EventPosition>,
+    /// Cursor of the newest event: reading after it gives only what comes later.
+    pub after: Option<String>,
+    /// The number of events.
+    pub total: u64,
+}
+
+/// A place in the stream of events.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EventPosition {
+    /// [`Event::sequence`] of the event there.
+    pub sequence: String,
+    /// When that event happened, as an RFC 3339 timestamp, if it says.
+    pub time: Option<String>,
+}
+
+/// A kind of event Occtoo sends.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventType {
+    /// The [`Event::kind`] of these events, for example `source.updated`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// Current version of the payload schema, as `major.minor`.
+    pub version: String,
+    /// What the event means.
+    pub description: String,
+    /// Where the JSON Schema of the payload is.
+    pub schema_url: String,
+    /// The names a filter can compare for this type.
+    pub filterable_properties: Vec<String>,
+    /// The JSON Schema of the payload.
+    pub schema: Value,
+}
+
+/// Events handed to one worker of a durable destination, to acknowledge when they are handled.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventBatch {
+    /// Identifies the handout. Sent back to acknowledge it.
+    pub lease_id: String,
+    /// Sent back together with `lease_id`.
+    pub generation: i32,
+    /// How many times these events were handed out, this one included.
+    pub attempt: i32,
+    /// The events, as CloudEvent documents.
+    pub events: Vec<Value>,
+}
+
+/// The answer to an acknowledgement.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Acknowledged {
+    /// `ok` or `failed` as sent, or `stale` when the handout had expired and nothing changed.
+    pub status: String,
+    /// How far the destination has come.
+    pub committed: String,
+}
+
+#[derive(Serialize)]
+struct EventsQuery<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    filter: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    after: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limit: Option<usize>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    total: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PullQuery<'a> {
+    limit: u32,
+    visibility: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    worker_id: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Acknowledgement<'a> {
+    lease_id: &'a str,
+    generation: i32,
+    status: &'static str,
+}
+
 #[derive(Serialize)]
 struct StreamQuery<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -83,6 +191,114 @@ impl Client {
             buffer: Vec::new(),
             retry_delay: None,
         }
+    }
+}
+
+impl Client {
+    /// Reads one page of the events that were kept, oldest first, at most `limit` (up to 1000).
+    ///
+    /// `after` is the [`EventPage::after`] of the page before, or the [`Event::sequence`] of the
+    /// last event handled; without it the page starts at the oldest event. `count` also counts
+    /// every matching event after the cursor, which takes longer.
+    pub async fn list_events(
+        &self,
+        filter: Option<&str>,
+        after: Option<&str>,
+        limit: usize,
+        count: bool,
+    ) -> Result<EventPage, Error> {
+        let query = EventsQuery {
+            filter,
+            after,
+            limit: Some(limit),
+            total: count,
+        };
+        self.json(self.request(Method::GET, &["v1", "events"]).query(&query))
+            .await
+    }
+
+    /// Reads where the kept events that match `filter` start and end, and how many there are.
+    pub async fn events_metadata(&self, filter: Option<&str>) -> Result<EventsMetadata, Error> {
+        let query = EventsQuery {
+            filter,
+            after: None,
+            limit: None,
+            total: false,
+        };
+        let request = self.request(Method::GET, &["v1", "events", "metadata"]);
+        self.json(request.query(&query)).await
+    }
+
+    /// Lists the kinds of event Occtoo sends, each with its current payload schema.
+    pub async fn event_types(&self) -> Result<Vec<EventType>, Error> {
+        self.json(self.request(Method::GET, &["v1", "event-types"]))
+            .await
+    }
+
+    /// Reads the JSON Schema of one version of the payload of an event type.
+    pub async fn event_schema(&self, kind: &str, version: &str) -> Result<Value, Error> {
+        let segments = ["v1", "events", "schemas", kind, version];
+        self.json(self.request(Method::GET, &segments)).await
+    }
+
+    /// Takes the next events of a durable destination for one worker, at most `limit`. `None`
+    /// when there are no new ones.
+    ///
+    /// The events are this worker's for `visibility_seconds`; acknowledge them in that time
+    /// with [`Client::acknowledge_events`], or they are handed out again. `worker_id` tells
+    /// workers apart: workers without one share a single identity.
+    pub async fn pull_destination_events(
+        &self,
+        destination_id: &str,
+        limit: u32,
+        visibility_seconds: u32,
+        worker_id: Option<&str>,
+    ) -> Result<Option<EventBatch>, Error> {
+        let query = PullQuery {
+            limit,
+            visibility: visibility_seconds,
+            worker_id,
+        };
+        let segments = ["v1", "event-destinations", destination_id, "pull"];
+        let response = self
+            .send(self.request(Method::POST, &segments).query(&query))
+            .await?;
+        if response.status() == StatusCode::NO_CONTENT {
+            return Ok(None);
+        }
+        let body = response.text().await.map_err(|source| Error::Unreachable {
+            service: SERVICE,
+            source,
+        })?;
+        serde_json::from_str(&body)
+            .map(Some)
+            .map_err(|source| Error::UnexpectedResponse {
+                service: SERVICE,
+                source,
+            })
+    }
+
+    /// Tells a durable destination that the events handed out as `lease_id` are handled, or
+    /// with `handled: false` that they are not, which hands them out again. `generation` is
+    /// the [`EventBatch::generation`] that came with them.
+    pub async fn acknowledge_events(
+        &self,
+        destination_id: &str,
+        lease_id: &str,
+        generation: i32,
+        handled: bool,
+    ) -> Result<Acknowledged, Error> {
+        let acknowledgement = Acknowledgement {
+            lease_id,
+            generation,
+            status: match handled {
+                true => "ok",
+                false => "failed",
+            },
+        };
+        let segments = ["v1", "event-destinations", destination_id, "acknowledge"];
+        self.json(self.request(Method::POST, &segments).json(&acknowledgement))
+            .await
     }
 }
 

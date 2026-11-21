@@ -9,6 +9,7 @@
 mod applications;
 mod assets;
 mod auth;
+mod cards;
 mod client;
 mod error;
 mod events;
@@ -25,12 +26,19 @@ pub use assets::{
     AssetLinks, AssetState, AssetStatus, CompletedAssets, NewAsset, StoredFile, UploadLink,
 };
 pub use auth::{AUTH_URL, Authority, Credential, DeviceCode, Session};
+pub use cards::{
+    CardEntries, CardEntry, CardEntrySearch, CardEntrySort, Facet, FacetValue, SortDirection,
+};
 pub use client::{API_URL, Client, http_client};
 pub use error::Error;
-pub use events::{Event, EventStream};
+pub use events::{
+    Acknowledged, Event, EventBatch, EventPage, EventPosition, EventStream, EventType,
+    EventsMetadata,
+};
 pub use lifecycles::{
-    Lifecycle, LifecycleFilter, LifecycleInitialization, LifecyclePreview, LifecycleRevision,
-    LifecycleState, SampleDistribution,
+    EntryAssessment, EntryReadiness, Lifecycle, LifecycleFilter, LifecycleInitialization,
+    LifecyclePreview, LifecycleRevision, LifecycleState, Readiness, ReadinessState, RuleAssessment,
+    SampleDistribution, SavedAssessment, StepAssessment, StepReadiness,
 };
 pub use managed_tags::{
     ManagedTag, ManagedTagFilter, ManagedTagSettings, ManagedTagType, ManagedTagValue,
@@ -42,5 +50,6 @@ pub use media::{
 };
 pub use sources::{
     EntryValue, IngestReceipt, NewSource, PropertyDefinition, PropertyType, Source, SourceChanges,
-    SourceEntry, SourceFilter, SourceFolder, SourceProperty, SourceStatus, SourceType,
+    SourceEntry, SourceFilter, SourceFolder, SourceProperty, SourceStatus, SourceType, StoredEntry,
+    StoredValue,
 };

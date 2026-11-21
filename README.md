@@ -97,6 +97,13 @@ occtoo sources ingest products                      # answer prompts
 occtoo sources ingest products --file entries.json  # {"entries": [{"id": "sku-1", "properties": [...]}]}
 ```
 
+Single entries are read and deleted by id. The API cannot list the entries of a source:
+
+```bash
+occtoo sources entries show products sku-1 sku-2    # what is stored, one row per value
+occtoo sources entries delete products sku-1        # asks first; --yes in a script
+```
+
 ## Applications
 
 An application is a client id and secret that a program signs in with, and a list of what it may
@@ -162,6 +169,24 @@ occtoo lifecycles activate <ID>                      # or: occtoo lifecycles dis
 version along (`If-Match`). `edit` replaces the whole pending definition, including what someone
 else saved after you ran `show`.
 
+To see what a lifecycle says about one entry, rule by rule:
+
+```bash
+occtoo lifecycles assessment <ID> sku-1            # the saved result; nothing is assessed
+```
+
+## Cards
+
+Search the entries of a card. Flags cover the common questions; `--file` takes the whole request
+as the API takes it. `occtoo cards entries search --help` shows the predicate syntax.
+
+```bash
+occtoo cards entries search products --properties name,price --sort price:desc
+occtoo cards entries search products --lifecycle <ID> --state incomplete --count   # what is not ready
+occtoo cards entries search products --facet brand --limit 1                       # which brands, how many each
+occtoo cards entries search products --where '{"hasValue": {"property": "image"}}' --output json
+```
+
 ## Media
 
 Upload files into a media source. A folder is uploaded with everything in it, into folders of
@@ -198,6 +223,24 @@ Watch events live. The stream reconnects by itself and continues after the last 
 occtoo events subscribe
 occtoo events subscribe --filter 'type eq "source.updated" and sourceId eq "products"'
 occtoo events subscribe --output json | jq .data     # one JSON document per line
+```
+
+Read what already happened, oldest first, and find out what there is to filter on:
+
+```bash
+occtoo events list --limit 20
+occtoo events list --after <SEQUENCE>                # continue after the last event of a run
+occtoo events metadata                               # how many events, and where they start and end
+occtoo events types                                  # the event types, and what a filter can compare
+occtoo events schema source.updated                  # JSON Schema of the payload
+```
+
+A durable destination hands out events in batches that have to be acknowledged:
+
+```bash
+occtoo events destinations pull <ID> --ack           # print the next batch and acknowledge it
+occtoo events destinations pull <ID> --output json   # or take it, handle it, and then:
+occtoo events destinations ack <ID> <LEASE> <GENERATION>
 ```
 
 ## Demo data

@@ -165,7 +165,156 @@ fn if_match(etag: u32) -> String {
     format!("\"{etag}\"")
 }
 
+/// How far an entry has come in a lifecycle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReadinessState {
+    /// Every step is complete.
+    Complete,
+    /// At least one step is not complete.
+    Incomplete,
+    /// The lifecycle does not apply to the entry.
+    NotApplicable,
+    /// A state this version of the library does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// What a lifecycle says about an entry, as search returns it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EntryReadiness {
+    /// The lifecycle.
+    pub lifecycle_id: String,
+    /// The revision of the lifecycle in use. `None` until the first activation.
+    pub active_revision: Option<i64>,
+    /// The saved result. `None` when the entry was not assessed yet.
+    pub assessment: Option<Readiness>,
+}
+
+/// The saved result of a lifecycle for an entry, without the rules.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Readiness {
+    /// The revision of the lifecycle the entry was assessed with.
+    pub revision: i64,
+    /// When it was assessed, as an RFC 3339 timestamp.
+    pub evaluated_at: String,
+    /// How far the entry has come.
+    pub state: ReadinessState,
+    /// The first step that is not complete. `None` when all are.
+    pub first_incomplete_step_id: Option<String>,
+    /// Every step of the lifecycle, in order.
+    pub steps: Vec<StepReadiness>,
+}
+
+/// Where an entry stands in one step of a lifecycle.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepReadiness {
+    /// The step.
+    pub step_id: String,
+    /// Whether every blocking rule of the step holds.
+    pub requirements_satisfied: bool,
+    /// Whether the step is complete.
+    pub complete: bool,
+    /// Whether an earlier step that is not complete keeps this one closed.
+    pub locked: bool,
+    /// Why the step counts as complete.
+    pub completion_reason: Option<String>,
+}
+
+/// What a lifecycle says about one entry, with every rule and the definition it was assessed by.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EntryAssessment {
+    /// The lifecycle.
+    pub lifecycle_id: String,
+    /// The revision of the lifecycle in use. `None` until the first activation.
+    pub active_revision: Option<i64>,
+    /// The saved result. `None` when the entry was not assessed yet.
+    pub assessment: Option<SavedAssessment>,
+    /// The definition the entry was assessed by. `None` when there is no saved result.
+    pub definition: Option<Value>,
+}
+
+/// The saved result of a lifecycle for an entry.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedAssessment {
+    /// The revision of the lifecycle the entry was assessed with.
+    pub revision: i64,
+    /// When it was assessed, as an RFC 3339 timestamp.
+    pub evaluated_at: String,
+    /// How far the entry has come.
+    pub state: ReadinessState,
+    /// The first step that is not complete. `None` when all are.
+    pub first_incomplete_step_id: Option<String>,
+    /// Every step of the lifecycle, in order.
+    pub steps: Vec<StepAssessment>,
+}
+
+/// Where an entry stands in one step of a lifecycle, rule by rule.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepAssessment {
+    /// The step.
+    pub step_id: String,
+    /// Short name of the step.
+    pub slug: String,
+    /// Whether every blocking rule of the step holds.
+    pub requirements_satisfied: bool,
+    /// Whether the step is complete.
+    pub complete: bool,
+    /// Whether an earlier step that is not complete keeps this one closed.
+    pub locked: bool,
+    /// Why the step counts as complete.
+    pub completion_reason: Option<String>,
+    /// The rules of the step.
+    pub rules: Vec<RuleAssessment>,
+}
+
+/// What one rule says about an entry.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleAssessment {
+    /// The rule.
+    pub rule_id: String,
+    /// Short name of the rule.
+    pub slug: String,
+    /// `Error`, `Warning` or `Advisory`.
+    pub severity: String,
+    /// What the rule asks for, in words.
+    pub message: String,
+    /// `Satisfied`, `Failed` or `Skipped`.
+    pub outcome: String,
+    /// Why the rule was skipped.
+    pub skipped_reason: Option<String>,
+    /// What a failed rule was checked against, when it was collected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<Value>,
+}
+
 impl Client {
+    /// Reads what a lifecycle last said about an entry of a card, rule by rule. Nothing is
+    /// assessed by the call.
+    pub async fn lifecycle_assessment(
+        &self,
+        card_id: &str,
+        entry_id: &str,
+        lifecycle_id: &str,
+    ) -> Result<EntryAssessment, Error> {
+        let segments = [
+            "v1",
+            "card-definitions",
+            card_id,
+            "entries",
+            entry_id,
+            "lifecycles",
+            lifecycle_id,
+        ];
+        self.json(self.request(Method::GET, &segments)).await
+    }
+
     /// Lists the lifecycles of a card that match `filter`, at most `max` of them.
     pub async fn list_lifecycles(
         &self,
