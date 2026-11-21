@@ -1,17 +1,13 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
-use apache_avro::types::Value as AvroValue;
-use apache_avro::{Reader as AvroReader, Schema};
-use calamine::{Reader as _, Xlsx, XlsxCellReader};
 use comfy_table::Table;
 use occtoo::{Client, IngestReceipt, SourceEntry, SourceProperty};
 use serde::Serialize;
-use serde_json::Value;
 
 use super::{BATCH, PROPERTY_LIMIT, type_name};
 use crate::Endpoints;
@@ -19,6 +15,7 @@ use crate::commands::auth;
 use crate::import::{self, Column, Format, Row};
 use crate::input::confirmed;
 use crate::output::{Output, print_json, table};
+use crate::rows::{self, XlsxRows, avro_rows, blank, csv_rows, open_sheet};
 
 const SAMPLE_ROWS: usize = 3;
 const SAMPLE_WIDTH: usize = 28;
@@ -53,66 +50,6 @@ struct ImportJob<'a> {
     output: Option<Output>,
 }
 
-/// The rows of a worksheet, put together from its cells, which come row by row.
-struct XlsxRows<'a> {
-    cells: XlsxCellReader<'a, BufReader<File>>,
-    /// The first cell of the next row: its row, its column and its value.
-    ahead: Option<(u32, u32, Value)>,
-    /// Whether the last cell was read. Asking the worksheet for more after that is an error.
-    finished: bool,
-}
-
-impl XlsxRows<'_> {
-    fn next_cell(&mut self) -> Result<Option<(u32, u32, Value)>> {
-        if self.finished {
-            return Ok(None);
-        }
-        let cell = self.cells.next_cell().context("could not read a cell")?;
-        self.finished = cell.is_none();
-        Ok(cell.map(|cell| {
-            let (row, column) = cell.get_position();
-            (row, column, import::excel_cell(cell.get_value()))
-        }))
-    }
-}
-
-impl Iterator for XlsxRows<'_> {
-    type Item = Result<Row>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let mut cell = match self.ahead.take() {
-            Some(cell) => Some(cell),
-            None => match self.next_cell() {
-                Ok(cell) => cell,
-                Err(error) => return Some(Err(error)),
-            },
-        };
-        let line = cell.as_ref()?.0;
-        let mut cells: Vec<Value> = Vec::new();
-        while let Some((row, column, value)) = cell.take() {
-            if row != line {
-                self.ahead = Some((row, column, value));
-                break;
-            }
-            let column = column as usize;
-            cells.resize(cells.len().max(column + 1), Value::Null);
-            if let Some(slot) = cells.get_mut(column) {
-                *slot = value;
-            }
-            cell = match self.next_cell() {
-                Ok(cell) => cell,
-                Err(error) => return Some(Err(error)),
-            };
-        }
-        let number = u64::from(line) + 1;
-        Some(Ok(Row {
-            number,
-            cells,
-            done: number,
-        }))
-    }
-}
-
 pub(super) async fn run(
     endpoints: &Endpoints,
     source_id: &str,
@@ -121,12 +58,7 @@ pub(super) async fn run(
     yes: bool,
     output: Option<Output>,
 ) -> Result<()> {
-    let format = import::format(path).with_context(|| {
-        format!(
-            "`{}` is not a file this command reads: it takes .csv, .tsv, .xlsx and .avro",
-            path.display()
-        )
-    })?;
+    let format = rows::format(path)?;
     let unreadable = || format!("could not read `{}`", path.display());
     let client = auth::client(endpoints).await?;
     let properties = client
@@ -143,110 +75,19 @@ pub(super) async fn run(
     match format {
         Format::Csv => {
             let size = std::fs::metadata(path).with_context(unreadable)?.len();
-            let mut rows = csv_rows(path, delimiter).with_context(unreadable)?;
+            let mut rows = csv_rows(path, delimiter)?;
             import_rows(&job, &mut rows, Some(size)).await
         }
         Format::Xlsx => {
-            let mut workbook: Xlsx<BufReader<File>> =
-                calamine::open_workbook(path).with_context(unreadable)?;
-            let sheet = workbook
-                .sheet_names()
-                .into_iter()
-                .next()
-                .with_context(|| format!("`{}` has no worksheet", path.display()))?;
-            let cells = workbook
-                .worksheet_cells_reader(&sheet)
-                .with_context(unreadable)?;
-            let last_row = u64::from(cells.dimensions().end.0) + 1;
-            let mut rows = XlsxRows {
-                cells,
-                ahead: None,
-                finished: false,
-            };
+            let (mut workbook, sheet) = open_sheet(path)?;
+            let (mut rows, last_row) = XlsxRows::new(&mut workbook, &sheet)?;
             import_rows(&job, &mut rows, Some(last_row)).await
         }
         Format::Avro => {
-            let file = File::open(path).with_context(unreadable)?;
-            let reader = AvroReader::new(BufReader::new(file)).with_context(unreadable)?;
-            let mut rows = avro_rows(reader)?;
+            let mut rows = avro_rows(path)?;
             import_rows(&job, &mut rows, None).await
         }
     }
-}
-
-/// The rows of a CSV file, read one at a time. A row's position is its line and how many bytes
-/// of the file come before it.
-fn csv_rows(path: &Path, delimiter: Option<char>) -> Result<impl Iterator<Item = Result<Row>>> {
-    let delimiter = match delimiter {
-        Some(delimiter) => {
-            u8::try_from(delimiter).context("--delimiter takes one ASCII character")?
-        }
-        None => BufReader::new(File::open(path)?)
-            .lines()
-            .next()
-            .transpose()?
-            .map_or(b',', |header| import::delimiter(&header)),
-    };
-    let records = csv::ReaderBuilder::new()
-        .delimiter(delimiter)
-        .has_headers(false)
-        .flexible(true)
-        .trim(csv::Trim::All)
-        .from_path(path)?
-        .into_records();
-    Ok(records.map(|record| {
-        let record = record.context("the file is not valid CSV in UTF-8")?;
-        let (number, done) = record
-            .position()
-            .map_or((0, 0), |position| (position.line(), position.byte()));
-        Ok(Row {
-            number,
-            cells: record
-                .iter()
-                .map(|field| Value::String(field.to_owned()))
-                .collect(),
-            done,
-        })
-    }))
-}
-
-/// The rows of an Avro file: the names of its fields first, then one row per record.
-fn avro_rows<'a>(
-    reader: AvroReader<'a, BufReader<File>>,
-) -> Result<impl Iterator<Item = Result<Row>> + 'a> {
-    let Schema::Record(record) = reader.writer_schema() else {
-        bail!("the Avro file has to hold records, one per entry");
-    };
-    let header = Row {
-        number: 0,
-        cells: record
-            .fields
-            .iter()
-            .map(|field| Value::String(field.name.clone()))
-            .collect(),
-        done: 0,
-    };
-    let records = reader.zip(1u64..).map(|(record, number)| {
-        let AvroValue::Record(fields) = record.context("the file is not valid Avro")? else {
-            bail!("record {number} of the Avro file is not a record");
-        };
-        let cells = fields
-            .into_iter()
-            .map(|(name, value)| {
-                import::avro_cell(value).map_err(|error| anyhow!("field `{name}`: {error}"))
-            })
-            .collect::<Result<Vec<Value>>>()?;
-        Ok(Row {
-            number,
-            cells,
-            done: number,
-        })
-    });
-    Ok(std::iter::once(Ok(header)).chain(records))
-}
-
-fn blank(row: &Row) -> bool {
-    row.cells.iter().all(|cell| import::text(cell).is_empty())
 }
 
 /// Checks the header, shows a sample and asks, then sends the rows in batches as they are read.

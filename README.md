@@ -206,6 +206,28 @@ Uploading again is safe: a file whose name and size match what is stored is skip
 replaces what is there, and a run that failed halfway continues. The API cannot create folders
 yet, so the folders must exist in the source; `--flatten` puts every file into one folder instead.
 
+Files get their properties, and optionally their entry keys, from a metadata file: CSV or Excel,
+with a row per file. `media manifest` writes one to fill, by hand, in a spreadsheet or by a script:
+
+```bash
+occtoo media manifest ./photos --to productImages --languages en,sv > photos.csv
+occtoo media upload ./photos --to productImages --metadata photos.csv --dry-run
+occtoo media upload ./photos --to productImages --metadata photos.csv
+occtoo media upload ./photos --to productImages --set photographer="Ann Lee"   # the same for every file
+```
+
+```csv
+file,key,title(en),title(sv),photographer,tags
+shoes/front.jpg,sku-1-front,Front view,Framifrån,Ann Lee,shoe|summer
+hero.jpg,,Spring hero,,,campaign
+```
+
+`file` names a file by its name or as much of its path as tells it apart. The other columns are
+properties of the source, named and read as in `occtoo sources import`. An empty cell leaves a
+value as it is, a row wins over `--set`, and `--set title=` clears a property. Everything is
+checked before the first file is sent. A file that is already stored is not sent again, but still
+gets its properties.
+
 Convert an image with stored presets or with parameters, and save the result next to it:
 
 ```bash

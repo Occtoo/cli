@@ -349,3 +349,201 @@ fn media_delete_needs_yes_without_a_terminal() {
     assert!(done.status.success());
     deleted.assert_calls(1);
 }
+
+fn property(id: &str, kind: &str, delimiter: Option<&str>) -> Value {
+    json!({
+        "id": id,
+        "displayName": id,
+        "description": null,
+        "type": kind,
+        "delimiter": delimiter,
+        "state": "Active"
+    })
+}
+
+fn properties(server: &MockServer) {
+    server.mock(|when, then| {
+        when.method(GET).path("/v1/sources/images/properties");
+        then.status(200).json_body(json!({
+            "items": [
+                property("occtoosysfilename", "Text", None),
+                property("title", "LocalizedText", None),
+                property("tags", "List", Some("|")),
+                property("photographer", "Text", None)
+            ],
+            "after": null,
+            "totalCount": null
+        }));
+    });
+}
+
+#[test]
+fn media_upload_metadata_sets_properties_keys_and_describes_stored_files_too() {
+    let server = MockServer::start();
+    let photos = photos("upload_metadata");
+    let metadata = photos.join("photos.csv");
+    std::fs::write(
+        &metadata,
+        "file;key;title(en);tags\nshoes/front.jpg;sku-1-front;Front view;shoe|summer\nhero.jpg;;Hero;\n",
+    )
+    .unwrap();
+    folders(&server, json!([folder("root", None, "Images")]));
+    properties(&server);
+    server.mock(|when, then| {
+        when.method(GET).path("/v1/assets/images");
+        then.status(200).json_body(json!({
+            "hero": {
+                "status": "Completed",
+                "filename": "hero.jpg",
+                "mimeType": "image/jpeg",
+                "size": 4,
+                "publicUrl": "https://cdn.example.test/hero.jpg"
+            }
+        }));
+    });
+    let described = server.mock(|when, then| {
+        when.method(POST).path("/v1/sources/images").json_body(
+            json!({ "entries": [{ "id": "hero", "properties": [
+                { "id": "photographer", "value": "Ann Lee" },
+                { "id": "title", "value": "Hero", "language": "en" }
+            ]}]}),
+        );
+        then.status(202).json_body(json!({
+            "correlationId": "83b538a7-df7c-4cf4-b988-cd3b71c4cd90",
+            "sourceId": "images",
+            "acceptedAt": "2026-11-20T13:58:35Z",
+            "acceptedEntryCount": 1,
+            "newPropertiesFound": []
+        }));
+    });
+    let registered = server.mock(|when, then| {
+        when.method(PUT).path("/v1/assets/images").json_body(json!({
+            "folderId": null,
+            "assets": [{ "entryKey": "sku-1-front", "filename": "front.jpg", "properties": [
+                { "id": "photographer", "value": "Ann Lee" },
+                { "id": "title", "value": "Front view", "language": "en" },
+                { "id": "tags", "value": ["shoe", "summer"] }
+            ]}]
+        }));
+        then.status(200).json_body(json!({
+            "initialized": { "sku-1-front": {
+                "uploadUrl": server.url("/blob/front.jpg"),
+                "expiresAt": "2026-11-20T13:30:00+00:00"
+            }},
+            "failed": {}
+        }));
+    });
+    server.mock(|when, then| {
+        when.method(PUT).path("/blob/front.jpg");
+        then.status(201);
+    });
+    let confirmed = server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/assets/images/complete")
+            .json_body(
+                json!({ "assets": [{ "entryKey": "sku-1-front", "filename": "front.jpg" }] }),
+            );
+        then.status(200).json_body(
+            json!({ "completed": { "sku-1-front": stored("front.jpg", 5) }, "failed": {} }),
+        );
+    });
+
+    let output = occtoo(
+        &server,
+        &[
+            "media",
+            "upload",
+            photos.to_str().unwrap(),
+            "--to",
+            "images",
+            "--flatten",
+            "--metadata",
+            metadata.to_str().unwrap(),
+            "--set",
+            "photographer=Ann Lee",
+            "--output",
+            "json",
+        ],
+    );
+
+    let outcomes = stdout_json(&output);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("it is the metadata file"));
+    described.assert();
+    registered.assert();
+    confirmed.assert();
+    assert_eq!(outcomes.as_array().unwrap().len(), 2);
+    assert_eq!(outcomes[0]["status"], "properties set");
+    assert_eq!(outcomes[1]["key"], "sku-1-front");
+    assert_eq!(outcomes[1]["status"], "uploaded");
+}
+
+#[test]
+fn media_upload_metadata_that_does_not_fit_stops_before_anything_is_written() {
+    let server = MockServer::start();
+    let photos = photos("upload_metadata_unfit");
+    let metadata = photos.with_file_name("unfit.csv");
+    std::fs::write(&metadata, "file,colour\nhero.jpg,red\n").unwrap();
+    folders(&server, json!([folder("root", None, "Images")]));
+    properties(&server);
+    let put = server.mock(|when, then| {
+        when.method(PUT);
+        then.status(500);
+    });
+    let posted = server.mock(|when, then| {
+        when.method(POST);
+        then.status(500);
+    });
+
+    let output = occtoo(
+        &server,
+        &[
+            "media",
+            "upload",
+            photos.to_str().unwrap(),
+            "--to",
+            "images",
+            "--flatten",
+            "--metadata",
+            metadata.to_str().unwrap(),
+        ],
+    );
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(stderr.contains("no property `colour`"), "{stderr}");
+    put.assert_calls(0);
+    posted.assert_calls(0);
+}
+
+#[test]
+fn media_manifest_writes_a_row_per_file_and_a_column_per_property() {
+    let server = MockServer::start();
+    let photos = photos("manifest");
+    folders(&server, json!([folder("root", None, "Images")]));
+    properties(&server);
+
+    let output = occtoo(
+        &server,
+        &[
+            "media",
+            "manifest",
+            photos.to_str().unwrap(),
+            "--to",
+            "images",
+            "--languages",
+            "en,sv",
+        ],
+    );
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines[0], "file,key,title(en),title(sv),tags,photographer");
+    assert_eq!(lines.len(), 3);
+    assert!(lines[1].ends_with("photos/hero.jpg,hero,,,,"), "{stdout}");
+    assert!(
+        lines[2].ends_with("photos/shoes/front.jpg,front,,,,"),
+        "{stdout}"
+    );
+}

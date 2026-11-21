@@ -4,25 +4,22 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand, ValueEnum};
 use comfy_table::Table;
-use futures_util::StreamExt;
 use occtoo::{
     AssetState, Client, Conversion, ConversionMode, ConversionParameters, ConversionPreset,
-    ConversionPresetSettings, ImageConversion, ImageFormat, NewAsset, NewConversionPreset,
-    SourceFilter, SourceFolder, SourceType,
+    ConversionPresetSettings, ImageConversion, ImageFormat, NewConversionPreset,
 };
 use serde::{Deserialize, Serialize};
 
 use super::auth;
 use crate::Endpoints;
-use crate::input::{can_prompt, confirmed, json_input};
+use crate::input::{confirmed, json_input};
 use crate::output::{Output, print_json, short_time, table};
-use crate::upload::{self, Action, KeyFrom, LocalFile, Upload};
+use crate::upload::KeyFrom;
 
-/// The API takes this many assets when registering, and this many keys when reading or deleting.
-const REGISTER_BATCH: usize = 25;
+mod upload;
+
+/// The API takes this many keys when reading or deleting.
 const KEY_BATCH: usize = 50;
-const PARALLEL_UPLOADS: usize = 4;
-const FOLDER_LIMIT: usize = 5000;
 const PICK_LIMIT: usize = 500;
 const PICK_ROWS: usize = 15;
 
@@ -36,8 +33,19 @@ pub enum MediaCommand {
         `sku-123`. Characters other than letters, digits, `_` and `-` become `-`.\n\n\
         Uploading again is safe: a file whose name and size match what is stored is skipped, a changed \
         one replaces what is there.\n\n\
+        --metadata takes a CSV or Excel file with a row per file. Column `file` names the file, by \
+        its name or as much of its path as tells it apart; column `key`, when there is one, sets its \
+        entry key; every other column is a property of the source, named `title`, or `title(en)` for \
+        a value in one language:\n    \
+        file,key,title(en),photographer,tags\n    \
+        shoes/front.jpg,sku-1-front,Front view,Ann Lee,shoe|summer\n  \
+        An empty cell leaves a value as it is. `occtoo media manifest` writes such a file to fill. \
+        --set gives every file the same value; a row of the metadata file wins over it, and an \
+        empty value (`--set title=`) clears the property.\n\n\
         Examples:\n  \
         occtoo media upload hero.jpg --to productImages\n  \
+        occtoo media upload ./photos --to productImages --metadata photos.csv\n  \
+        occtoo media upload ./photos --to productImages --set photographer=\"Ann Lee\"\n  \
         occtoo media upload *.jpg --to productImages/campaigns/spring\n  \
         occtoo media upload ./photos --to productImages --dry-run\n  \
         occtoo media upload ./photos          (in a terminal: pick the source and folder)"
@@ -65,9 +73,39 @@ pub enum MediaCommand {
         /// Show what would be uploaded, replaced and skipped, without changing anything
         #[arg(long)]
         dry_run: bool,
+        /// A CSV or Excel file that gives files their properties, and optionally their entry keys
+        #[arg(long, value_name = "FILE")]
+        metadata: Option<PathBuf>,
+        /// Set this property on every file. Repeat for several
+        #[arg(long, value_name = "PROPERTY=VALUE")]
+        set: Vec<String>,
         /// Output format
         #[arg(long, short, value_enum)]
         output: Option<Output>,
+    },
+    /// Write a metadata file to fill for an upload: a row per file, a column per property
+    #[command(
+        after_help = "The file is CSV, written to stdout. Fill in the cells, by hand, in a \
+        spreadsheet or by a script, and pass it to `occtoo media upload --metadata`. The `key` \
+        column holds the entry key each file would get; change it to give a file another key.\n\n\
+        Examples:\n  \
+        occtoo media manifest ./photos --to productImages > photos.csv\n  \
+        occtoo media manifest ./photos --to productImages --languages en,sv > photos.csv\n  \
+        occtoo media upload ./photos --to productImages --metadata photos.csv"
+    )]
+    Manifest {
+        /// Files and folders that will be uploaded
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+        /// The media source they will go to. Left out in a terminal, you pick from a list
+        #[arg(long, value_name = "SOURCE")]
+        to: Option<String>,
+        /// What entry keys are made from
+        #[arg(long, value_enum, default_value = "name")]
+        key_from: KeyFrom,
+        /// A column per language for every property that has a value per language
+        #[arg(long, value_delimiter = ',', value_name = "LANGUAGES")]
+        languages: Vec<String>,
     },
     /// Show the state and public address of assets
     Show {
@@ -238,17 +276,6 @@ struct PresetChanges {
     parameters: Option<ConversionParameters>,
 }
 
-/// What happened to one file of an upload.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Outcome {
-    key: String,
-    file: String,
-    status: &'static str,
-    public_url: Option<String>,
-    error: Option<String>,
-}
-
 /// One converted image that was saved.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -269,12 +296,32 @@ pub async fn run(command: MediaCommand, endpoints: &Endpoints) -> Result<()> {
             flatten,
             force,
             dry_run,
+            metadata,
+            set,
             output,
         } => {
-            let files = scan(&paths, flatten)?;
-            let uploads = upload::planned(files, key_from, key.as_deref())?;
-            upload_all(endpoints, uploads, to.as_deref(), force, dry_run, output).await
+            let described = metadata.as_deref().map(upload::read_metadata).transpose()?;
+            let files = upload::without(upload::scan(&paths, flatten)?, metadata.as_deref());
+            let uploads =
+                crate::upload::planned(files, key_from, key.as_deref(), described.as_ref())?;
+            let job = upload::Job {
+                to: to.as_deref(),
+                force,
+                dry_run,
+                columns: described
+                    .as_ref()
+                    .map_or(&[], |described| &described.columns),
+                set: &set,
+                output,
+            };
+            upload::upload_all(endpoints, uploads, &job).await
         }
+        MediaCommand::Manifest {
+            paths,
+            to,
+            key_from,
+            languages,
+        } => upload::manifest(endpoints, &paths, to.as_deref(), key_from, &languages).await,
         MediaCommand::Show {
             source,
             keys,
@@ -293,391 +340,6 @@ pub async fn run(command: MediaCommand, endpoints: &Endpoints) -> Result<()> {
         }
         MediaCommand::Presets(command) => presets(command, endpoints).await,
     }
-}
-
-/// Finds the files behind `paths`: a file as it is, a folder with everything in it. With
-/// `flatten` no file remembers the folder it came from.
-fn scan(paths: &[PathBuf], flatten: bool) -> Result<Vec<LocalFile>> {
-    let found = paths
-        .iter()
-        .map(|path| {
-            let metadata = std::fs::metadata(path)
-                .with_context(|| format!("could not read `{}`", path.display()))?;
-            if !metadata.is_dir() {
-                return Ok(vec![LocalFile {
-                    path: path.clone(),
-                    folders: Vec::new(),
-                    size: metadata.len(),
-                }]);
-            }
-            let name = std::fs::canonicalize(path)
-                .with_context(|| format!("could not read `{}`", path.display()))?
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .with_context(|| format!("`{}` has no folder name", path.display()))?;
-            walk(path, vec![name])
-        })
-        .collect::<Result<Vec<_>>>()?
-        .concat();
-    if found.is_empty() {
-        bail!("there are no files to upload");
-    }
-    Ok(found
-        .into_iter()
-        .map(|file| LocalFile {
-            folders: if flatten { Vec::new() } else { file.folders },
-            ..file
-        })
-        .collect())
-}
-
-/// The files in `directory` and below, each with the folder names that lead to it. Hidden
-/// entries and symbolic links are left out.
-fn walk(directory: &Path, folders: Vec<String>) -> Result<Vec<LocalFile>> {
-    let unreadable = || format!("could not read `{}`", directory.display());
-    let mut entries = std::fs::read_dir(directory)
-        .with_context(unreadable)?
-        .collect::<std::io::Result<Vec<_>>>()
-        .with_context(unreadable)?;
-    entries.sort_by_key(std::fs::DirEntry::file_name);
-    let mut files = Vec::new();
-    for entry in entries {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let kind = entry.file_type().with_context(unreadable)?;
-        if name.starts_with('.') {
-            continue;
-        }
-        if kind.is_dir() {
-            files.extend(walk(&entry.path(), [folders.clone(), vec![name]].concat())?);
-        } else if kind.is_file() {
-            files.push(LocalFile {
-                path: entry.path(),
-                folders: folders.clone(),
-                size: entry.metadata().with_context(unreadable)?.len(),
-            });
-        }
-    }
-    Ok(files)
-}
-
-async fn upload_all(
-    endpoints: &Endpoints,
-    uploads: Vec<Upload>,
-    to: Option<&str>,
-    force: bool,
-    dry_run: bool,
-    output: Option<Output>,
-) -> Result<()> {
-    let client = auth::client(endpoints).await?;
-    let (source_id, base, folders) = match to {
-        Some(to) => {
-            let (source_id, base) = upload::destination(to).context(
-                "--to takes a source id, optionally followed by a folder: <SOURCE>/<FOLDER>",
-            )?;
-            let folders = client
-                .list_source_folders(source_id, None, FOLDER_LIMIT)
-                .await?;
-            (source_id.to_owned(), base, folders)
-        }
-        None if can_prompt() => pick_destination(&client).await?,
-        None => bail!("pass where to upload to: --to <SOURCE>[/<FOLDER>]"),
-    };
-    let targets = targets(&uploads, &base, &folders, &source_id)?;
-    let keys: Vec<String> = uploads.iter().map(|upload| upload.key.clone()).collect();
-    let mut states: BTreeMap<String, AssetState> = BTreeMap::new();
-    for batch in keys.chunks(KEY_BATCH) {
-        states.extend(client.asset_states(&source_id, batch).await?);
-    }
-    let planned: Vec<(&Upload, Action)> = uploads
-        .iter()
-        .map(|upload| {
-            (
-                upload,
-                upload::action(upload, states.get(&upload.key), force),
-            )
-        })
-        .collect();
-    if dry_run {
-        return print_plan(&planned, &base, output);
-    }
-    let skipped = planned
-        .iter()
-        .filter(|(_, action)| *action == Action::Skip)
-        .map(|(upload, _)| Outcome {
-            key: upload.key.clone(),
-            file: upload.file.path.display().to_string(),
-            status: "skipped",
-            public_url: states
-                .get(&upload.key)
-                .and_then(|state| state.public_url.clone()),
-            error: None,
-        });
-    let pending: Vec<(&Upload, Action)> = planned
-        .iter()
-        .copied()
-        .filter(|(_, action)| *action != Action::Skip)
-        .collect();
-    let progress = cliclack::progress_bar(pending.len() as u64);
-    progress.start(format!("Uploading to {source_id}"));
-    let mut sent: Vec<Outcome> = Vec::new();
-    for (folder_id, group) in grouped(&pending, &targets) {
-        for batch in group.chunks(REGISTER_BATCH) {
-            match send(&client, &source_id, folder_id.as_deref(), batch, &progress).await {
-                Ok(outcomes) => sent.extend(outcomes),
-                Err(error) => {
-                    progress.error("Upload stopped");
-                    return Err(error.context(
-                        "run the command again to continue: files that are already stored are skipped",
-                    ));
-                }
-            }
-        }
-    }
-    let outcomes: Vec<Outcome> = skipped.chain(sent).collect();
-    let failed = outcomes
-        .iter()
-        .filter(|outcome| outcome.error.is_some())
-        .count();
-    progress.stop(format!(
-        "{} uploaded, {} skipped, {failed} failed",
-        pending.len() - failed,
-        outcomes.len() - pending.len()
-    ));
-    match output {
-        Some(Output::Json) => print_json(&outcomes)?,
-        _ => println!("{}", outcomes_table(&outcomes)),
-    }
-    if failed > 0 {
-        bail!("{failed} of {} files could not be uploaded", outcomes.len());
-    }
-    Ok(())
-}
-
-/// The id of the folder every upload goes into, by entry key. `None` is the root of the source.
-/// Fails with every folder that is missing, because the API has no way to create one.
-fn targets(
-    uploads: &[Upload],
-    base: &[String],
-    folders: &[SourceFolder],
-    source_id: &str,
-) -> Result<BTreeMap<String, Option<String>>> {
-    let path = |upload: &Upload| [base, &upload.file.folders[..]].concat();
-    let missing: Vec<String> = uploads
-        .iter()
-        .map(path)
-        .filter(|names| !names.is_empty() && upload::folder(folders, names).is_none())
-        .map(|names| names.join("/"))
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    if !missing.is_empty() {
-        bail!(
-            "source `{source_id}` has no folder {}. The API cannot create folders yet: create them \
-             in Occtoo Studio, or pass --flatten to put every file into one folder",
-            missing.join(", ")
-        );
-    }
-    Ok(uploads
-        .iter()
-        .map(|upload| {
-            let names = path(upload);
-            let folder = upload::folder(folders, &names)
-                .filter(|folder| folder.parent_id.is_some())
-                .map(|folder| folder.id.clone());
-            (upload.key.clone(), folder)
-        })
-        .collect())
-}
-
-/// The uploads by the folder they go into, because a request registers assets for one folder.
-fn grouped<'a>(
-    pending: &[(&'a Upload, Action)],
-    targets: &BTreeMap<String, Option<String>>,
-) -> BTreeMap<Option<String>, Vec<(&'a Upload, Action)>> {
-    pending
-        .iter()
-        .fold(BTreeMap::new(), |mut groups, (upload, action)| {
-            let folder = targets.get(&upload.key).cloned().flatten();
-            groups
-                .entry(folder)
-                .or_insert_with(Vec::new)
-                .push((*upload, *action));
-            groups
-        })
-}
-
-/// Registers one batch, uploads its files a few at a time and confirms them.
-async fn send(
-    client: &Client,
-    source_id: &str,
-    folder_id: Option<&str>,
-    batch: &[(&Upload, Action)],
-    progress: &cliclack::ProgressBar,
-) -> Result<Vec<Outcome>> {
-    let asset = |upload: &Upload| NewAsset {
-        entry_key: upload.key.clone(),
-        filename: upload.filename.clone(),
-    };
-    let assets: Vec<NewAsset> = batch.iter().map(|(upload, _)| asset(upload)).collect();
-    let links = client.replace_assets(source_id, folder_id, &assets).await?;
-    let transfers: Vec<(&Upload, Action, Result<(), String>)> =
-        futures_util::stream::iter(batch.iter().copied())
-            .map(|(upload, action)| {
-                let link = links.initialized.get(&upload.key);
-                let refusal = links.failed.get(&upload.key);
-                async move {
-                    let transfer = match (link, refusal) {
-                        (Some(link), _) => transfer(client, upload, &link.upload_url).await,
-                        (None, Some(reason)) => Err(reason.clone()),
-                        (None, None) => Err("the API gave no upload link".to_owned()),
-                    };
-                    progress.inc(1);
-                    (upload, action, transfer)
-                }
-            })
-            .buffer_unordered(PARALLEL_UPLOADS)
-            .collect()
-            .await;
-    let uploaded: Vec<NewAsset> = transfers
-        .iter()
-        .filter(|(_, _, transfer)| transfer.is_ok())
-        .map(|(upload, _, _)| asset(upload))
-        .collect();
-    let confirmed = match uploaded.is_empty() {
-        true => None,
-        false => Some(client.complete_assets(source_id, &uploaded).await?),
-    };
-    Ok(transfers
-        .into_iter()
-        .map(|(upload, action, transfer)| {
-            let stored = confirmed
-                .as_ref()
-                .and_then(|confirmed| confirmed.completed.get(&upload.key));
-            let error = transfer.err().or_else(|| match stored {
-                Some(_) => None,
-                None => Some(
-                    confirmed
-                        .as_ref()
-                        .and_then(|confirmed| confirmed.failed.get(&upload.key).cloned())
-                        .unwrap_or_else(|| "the upload was not confirmed".to_owned()),
-                ),
-            });
-            Outcome {
-                key: upload.key.clone(),
-                file: upload.file.path.display().to_string(),
-                status: match (&error, action) {
-                    (Some(_), _) => "failed",
-                    (None, Action::Replace) => "replaced",
-                    (None, _) => "uploaded",
-                },
-                public_url: stored.map(|stored| stored.public_url.clone()),
-                error,
-            }
-        })
-        .collect())
-}
-
-/// Sends the bytes of one file. The error is text, to be reported next to the file.
-async fn transfer(client: &Client, upload: &Upload, url: &str) -> Result<(), String> {
-    let content = std::fs::read(&upload.file.path)
-        .map_err(|error| format!("could not read the file: {error}"))?;
-    client
-        .upload(url, content)
-        .await
-        .map_err(|error| error.to_string())
-}
-
-/// Asks which media source and which of its folders to upload to.
-async fn pick_destination(client: &Client) -> Result<(String, Vec<String>, Vec<SourceFolder>)> {
-    let filter = SourceFilter {
-        kind: Some(SourceType::Media),
-        ..SourceFilter::default()
-    };
-    let sources = client.list_sources(&filter, PICK_LIMIT).await?;
-    if sources.is_empty() {
-        bail!("there is no media source to upload to: create one with `occtoo sources create`");
-    }
-    let source_id = sources
-        .iter()
-        .fold(
-            cliclack::select("Media source (type to filter)"),
-            |select, source| select.item(source.id.clone(), &source.name, &source.id),
-        )
-        .filter_mode()
-        .max_rows(PICK_ROWS)
-        .interact()?;
-    let folders = client
-        .list_source_folders(&source_id, None, FOLDER_LIMIT)
-        .await?;
-    let base = match folders.len() {
-        0 | 1 => Vec::new(),
-        _ => folders
-            .iter()
-            .fold(
-                cliclack::select("Folder (type to filter)"),
-                |select, folder| {
-                    let names = upload::names(&folders, folder);
-                    let label = match names.is_empty() {
-                        true => "/ (top of the source)".to_owned(),
-                        false => names.join("/"),
-                    };
-                    select.item(names, label, "")
-                },
-            )
-            .filter_mode()
-            .max_rows(PICK_ROWS)
-            .interact()?,
-    };
-    Ok((source_id, base, folders))
-}
-
-fn print_plan(
-    planned: &[(&Upload, Action)],
-    base: &[String],
-    output: Option<Output>,
-) -> Result<()> {
-    let rows: Vec<BTreeMap<&str, String>> = planned
-        .iter()
-        .map(|(upload, action)| {
-            BTreeMap::from([
-                ("key", upload.key.clone()),
-                ("file", upload.file.path.display().to_string()),
-                (
-                    "folder",
-                    [base, &upload.file.folders[..]].concat().join("/"),
-                ),
-                ("action", format!("{action:?}").to_lowercase()),
-            ])
-        })
-        .collect();
-    if let Some(Output::Json) = output {
-        return print_json(&rows);
-    }
-    let mut table = table(&["Key", "File", "Folder", "Would"]);
-    table.add_rows(rows.iter().map(|row| {
-        ["key", "file", "folder", "action"]
-            .map(|column| row.get(column).cloned().unwrap_or_default())
-            .to_vec()
-    }));
-    println!("{table}");
-    eprintln!("Nothing was uploaded: this was a dry run.");
-    Ok(())
-}
-
-fn outcomes_table(outcomes: &[Outcome]) -> Table {
-    let mut table = table(&["Key", "File", "Status", "Public address"]);
-    table.add_rows(outcomes.iter().map(|outcome| {
-        vec![
-            outcome.key.clone(),
-            outcome.file.clone(),
-            match &outcome.error {
-                Some(error) => format!("failed: {error}"),
-                None => outcome.status.to_owned(),
-            },
-            outcome.public_url.clone().unwrap_or_default(),
-        ]
-    }));
-    table
 }
 
 async fn show(

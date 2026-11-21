@@ -35,6 +35,9 @@ Two crates under `crates/`:
   - `src/credentials.rs`: where the credential comes from, and the session in the OS keychain.
   - `src/input.rs`, `src/output.rs`: what commands share: JSON input and confirmation, tables and
     JSON output.
+  - `src/rows.rs`: reads the rows of CSV, Excel and Avro files, for every command that takes one.
+  - `src/import.rs`, `src/upload.rs`: the decisions behind those commands, without I/O: what a
+    header and a cell mean, which file gets which key and values.
 - `crates/<crate>/tests/`: tests that cross the process or HTTP boundary.
 
 A feature that calls the Occtoo API goes into the library first, then the CLI calls it. The CLI
