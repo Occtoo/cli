@@ -352,3 +352,55 @@ fn lifecycles_revision_json_keeps_the_definition() {
     assert_eq!(revision["revision"], 3);
     assert_eq!(revision["definition"], definition());
 }
+
+#[test]
+fn lifecycles_assessment_finds_the_card_and_lists_every_rule() {
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.method(GET).path(format!("/v1/lifecycles/{ID}"));
+        then.status(200)
+            .json_body(lifecycle("Ready", 3, Value::Null));
+    });
+    let read = server.mock(|when, then| {
+        when.method(GET).path(format!(
+            "/v1/card-definitions/product/entries/sku-1/lifecycles/{ID}"
+        ));
+        then.status(200).json_body(json!({
+            "lifecycleId": ID,
+            "activeRevision": 2,
+            "definition": definition(),
+            "assessment": {
+                "revision": 2,
+                "evaluatedAt": "2026-11-20T13:58:35Z",
+                "state": "Incomplete",
+                "firstIncompleteStepId": "s1",
+                "steps": [{
+                    "stepId": "s1",
+                    "slug": "basics",
+                    "requirementsSatisfied": false,
+                    "complete": false,
+                    "locked": false,
+                    "completionReason": null,
+                    "rules": [{
+                        "ruleId": "r1",
+                        "slug": "has-title",
+                        "severity": "Error",
+                        "message": "A title is required",
+                        "outcome": "Failed",
+                        "skippedReason": null,
+                        "evidence": null
+                    }]
+                }]
+            }
+        }));
+    });
+
+    let output = occtoo(&server, &["lifecycles", "assessment", ID, "sku-1"], "");
+
+    assert_success(&output);
+    read.assert();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Incomplete"), "{stdout}");
+    assert!(stdout.contains("basics (incomplete)"), "{stdout}");
+    assert!(stdout.contains("A title is required"), "{stdout}");
+}

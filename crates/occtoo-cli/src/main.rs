@@ -1,6 +1,7 @@
 mod commands {
     pub mod applications;
     pub mod auth;
+    pub mod cards;
     pub mod demo;
     pub mod events;
     pub mod lifecycles;
@@ -60,10 +61,13 @@ enum Command {
     /// Sign in, sign out and check credentials
     #[command(subcommand)]
     Auth(commands::auth::AuthCommand),
+    /// Search the entries of a card
+    #[command(subcommand)]
+    Cards(commands::cards::CardsCommand),
     /// Fill an organization with realistic demo data
     #[command(subcommand)]
     Demo(commands::demo::DemoCommand),
-    /// Watch what happens in the organization
+    /// Watch and read what happens in the organization
     #[command(subcommand)]
     Events(commands::events::EventsCommand),
     /// Manage the lifecycles of a card: steps and rules that tell how far an entry has come
@@ -106,6 +110,7 @@ async fn run(cli: Cli) -> Result<()> {
             commands::applications::run(command, &cli.endpoints).await
         }
         Command::Auth(command) => commands::auth::run(command, &cli.endpoints).await,
+        Command::Cards(command) => commands::cards::run(command, &cli.endpoints).await,
         Command::Demo(command) => commands::demo::run(command, &cli.endpoints).await,
         Command::Events(command) => commands::events::run(command, &cli.endpoints).await,
         Command::Lifecycles(command) => commands::lifecycles::run(command, &cli.endpoints).await,

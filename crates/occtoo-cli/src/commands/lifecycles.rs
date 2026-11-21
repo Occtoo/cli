@@ -6,7 +6,7 @@ use clap::{Subcommand, ValueEnum};
 use comfy_table::Table;
 use occtoo::{
     Client, Lifecycle, LifecycleFilter, LifecycleInitialization, LifecyclePreview,
-    LifecycleRevision, LifecycleState,
+    LifecycleRevision, LifecycleState, SavedAssessment,
 };
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -122,6 +122,19 @@ pub enum LifecyclesCommand {
         #[arg(long, short)]
         yes: bool,
     },
+    /// Show what a lifecycle says about one entry, rule by rule
+    ///
+    /// Reads the saved result; nothing is assessed. To find entries by how far they have come,
+    /// see `occtoo cards entries search --lifecycle`.
+    Assessment {
+        /// Lifecycle id
+        id: String,
+        /// Entry id
+        entry: String,
+        /// Output format
+        #[arg(long, short, value_enum)]
+        output: Option<Output>,
+    },
     /// Show a definition that was activated
     Revision {
         /// Lifecycle id
@@ -211,6 +224,9 @@ pub async fn run(command: LifecyclesCommand, endpoints: &Endpoints) -> Result<()
         LifecyclesCommand::Activate { id, output } => activate(endpoints, &id, output).await,
         LifecyclesCommand::Discard { id, yes } => discard(endpoints, &id, yes).await,
         LifecyclesCommand::Delete { id, yes } => delete(endpoints, &id, yes).await,
+        LifecyclesCommand::Assessment { id, entry, output } => {
+            assessment(endpoints, &id, &entry, output).await
+        }
         LifecyclesCommand::Revision {
             id,
             revision,
@@ -410,6 +426,70 @@ async fn show_revision(
     println!("{}", revision_table(&revision, &definition));
     println!("{}", steps_table(&definition.steps));
     Ok(())
+}
+
+async fn assessment(
+    endpoints: &Endpoints,
+    id: &str,
+    entry_id: &str,
+    output: Option<Output>,
+) -> Result<()> {
+    let client = auth::client(endpoints).await?;
+    // The API asks for the card as well, which the lifecycle knows.
+    let card_id = client.lifecycle(id).await?.card_definition_id;
+    let read = client.lifecycle_assessment(&card_id, entry_id, id).await?;
+    if let Some(Output::Json) = output {
+        return print_json(&read);
+    }
+    let Some(assessment) = &read.assessment else {
+        eprintln!("The lifecycle has no saved assessment of `{entry_id}` yet.");
+        return Ok(());
+    };
+    let rows = [
+        ("State", format!("{:?}", assessment.state)),
+        ("Revision", assessment.revision.to_string()),
+        ("Assessed", short_time(&assessment.evaluated_at)),
+    ];
+    println!("{}", details_table(["Entry", entry_id], &rows));
+    println!("{}", rules_table(assessment));
+    Ok(())
+}
+
+/// One row per rule. A step is named on its first row, with where the entry stands in it.
+fn rules_table(assessment: &SavedAssessment) -> Table {
+    let mut table = table(&["Step", "Rule", "Severity", "Outcome", "Message"]);
+    table.add_rows(assessment.steps.iter().flat_map(|step| {
+        let standing = match (step.complete, step.locked) {
+            (true, _) => "complete",
+            (false, true) => "locked",
+            (false, false) => "incomplete",
+        };
+        let rules = step.rules.iter().map(|rule| {
+            let outcome = match &rule.skipped_reason {
+                Some(reason) => format!("{} ({reason})", rule.outcome),
+                None => rule.outcome.clone(),
+            };
+            vec![
+                rule.slug.clone(),
+                rule.severity.clone(),
+                outcome,
+                rule.message.clone(),
+            ]
+        });
+        // A step without rules still gets its row.
+        let rows: Vec<Vec<String>> = match step.rules.is_empty() {
+            true => vec![vec![String::new(); 4]],
+            false => rules.collect(),
+        };
+        rows.into_iter().enumerate().map(move |(index, row)| {
+            let name = match index {
+                0 => format!("{} ({standing})", step.slug),
+                _ => String::new(),
+            };
+            [vec![name], row].concat()
+        })
+    }));
+    table
 }
 
 /// Reads the definition a command was given. There are no prompts for it: without `--file` or

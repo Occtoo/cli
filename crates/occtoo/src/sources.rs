@@ -216,6 +216,43 @@ pub struct IngestReceipt {
     pub accepted_entry_count: usize,
 }
 
+/// An entry as it is stored.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredEntry {
+    /// Identifier of the entry, unique in the source.
+    pub id: String,
+    /// The values of the entry. A localized property has one value per language.
+    pub properties: Vec<StoredValue>,
+    /// When the entry last changed, as an RFC 3339 timestamp.
+    pub last_updated: String,
+}
+
+/// One stored value of an entry.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredValue {
+    /// Id of the property the value belongs to.
+    pub id: String,
+    /// A string, number, boolean or list of strings; `null` when the value was cleared.
+    pub value: Value,
+    /// Type of the property. `None` when the property has no type, and the value is then the
+    /// raw string.
+    #[serde(rename = "type")]
+    pub kind: Option<PropertyType>,
+    /// Separator between the items of a list value.
+    pub delimiter: Option<String>,
+    /// When the value last changed, as an RFC 3339 timestamp.
+    pub last_updated: Option<String>,
+    /// Language of the value, for a localized property.
+    pub language: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct StoredEntries {
+    items: Vec<StoredEntry>,
+}
+
 #[derive(Serialize)]
 struct Ingest<'a> {
     entries: &'a [SourceEntry],
@@ -306,6 +343,22 @@ impl Client {
                 .json(&Removal { entries }),
         )
         .await
+    }
+
+    /// Reads entries of a source by id, 1 to 100 of them, in the order asked for. Ids that do
+    /// not exist are left out. What was ingested a moment ago may not be there yet.
+    pub async fn source_entries(
+        &self,
+        source_id: &str,
+        entry_ids: &[String],
+    ) -> Result<Vec<StoredEntry>, Error> {
+        let ids: Vec<(&str, &str)> = entry_ids.iter().map(|id| ("id", id.as_str())).collect();
+        let request = self
+            .request(Method::GET, &["v1", "sources", source_id, "entries"])
+            .query(&ids);
+        self.json::<StoredEntries>(request)
+            .await
+            .map(|entries| entries.items)
     }
 
     /// Reads one property of a source.
