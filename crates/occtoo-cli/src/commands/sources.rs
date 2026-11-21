@@ -153,7 +153,8 @@ pub enum SourcesCommand {
         after_help = "The file is read as it is sent, so its size does not matter. Rows that cannot be \
         imported are skipped and listed, with the reason, in a file whose path is printed at the end.\n\n\
         CSV (.csv, .tsv, .txt) and Excel (.xlsx, first worksheet):\n  \
-        The first row names the columns. The first column holds the entry id; every other column \
+        The first row names the columns. The column named `id`, or else the first column, holds \
+        the entry id; every other column \
         is a property, named `price`, or `name(en)` for a value in one language:\n    \
         sku,name(en),name(sv),price,tags\n    \
         sku-1,Blue chair,Blå stol,100.5,summer|sale\n  \
@@ -1288,36 +1289,23 @@ fn csv_rows(path: &Path, delimiter: Option<char>) -> Result<impl Iterator<Item =
     }))
 }
 
-/// The rows of an Avro file: the names of its fields first, then one row per record. The field
-/// named `id`, or else the first field, is moved to the front, where the entry id is read from.
+/// The rows of an Avro file: the names of its fields first, then one row per record.
 fn avro_rows<'a>(
     reader: AvroReader<'a, BufReader<File>>,
 ) -> Result<impl Iterator<Item = Result<Row>> + 'a> {
     let Schema::Record(record) = reader.writer_schema() else {
         bail!("the Avro file has to hold records, one per entry");
     };
-    let names: Vec<Value> = record
-        .fields
-        .iter()
-        .map(|field| Value::String(field.name.clone()))
-        .collect();
-    let id = names
-        .iter()
-        .position(|name| import::text(name).eq_ignore_ascii_case("id"))
-        .unwrap_or(0);
-    let id_first = move |mut cells: Vec<Value>| {
-        if id < cells.len() {
-            let cell = cells.remove(id);
-            cells.insert(0, cell);
-        }
-        cells
-    };
     let header = Row {
         number: 0,
-        cells: id_first(names),
+        cells: record
+            .fields
+            .iter()
+            .map(|field| Value::String(field.name.clone()))
+            .collect(),
         done: 0,
     };
-    let records = reader.zip(1u64..).map(move |(record, number)| {
+    let records = reader.zip(1u64..).map(|(record, number)| {
         let AvroValue::Record(fields) = record.context("the file is not valid Avro")? else {
             bail!("record {number} of the Avro file is not a record");
         };
@@ -1329,7 +1317,7 @@ fn avro_rows<'a>(
             .collect::<Result<Vec<Value>>>()?;
         Ok(Row {
             number,
-            cells: id_first(cells),
+            cells,
             done: number,
         })
     });
@@ -1355,7 +1343,8 @@ async fn import_rows(
         .transpose()
         .with_context(unreadable)?
         .with_context(|| format!("`{file}` is empty"))?;
-    let columns = import::columns(&header.cells).map_err(|errors| {
+    let id_column = import::id_column(&header.cells);
+    let columns = import::columns(&header.cells, id_column).map_err(|errors| {
         anyhow!(
             "the header of `{file}` cannot be used, nothing was imported:\n  {}",
             errors.join("\n  ")
@@ -1377,7 +1366,10 @@ async fn import_rows(
         .iter()
         .map(|property| (property.id.to_lowercase(), property))
         .collect();
-    eprintln!("{}", preview(&header, &columns, &sample, &properties));
+    eprintln!(
+        "{}",
+        preview(&header, id_column, &columns, &sample, &properties)
+    );
     let question = format!("Import `{file}` into `{}`?", job.source_id);
     if !confirmed(&question, job.yes)? {
         eprintln!("Nothing was imported.");
@@ -1418,7 +1410,7 @@ async fn import_rows(
         let done = match row {
             Some(Ok(row)) => {
                 read += 1;
-                let problems = match import::entry(&row.cells, &columns, &properties) {
+                let problems = match import::entry(&row.cells, id_column, &columns, &properties) {
                     Ok(entry) if seen.insert(entry.id.clone()) => {
                         batch.push((row.number, entry));
                         Vec::new()
@@ -1428,7 +1420,11 @@ async fn import_rows(
                 };
                 if !problems.is_empty() {
                     failed += 1;
-                    let id = row.cells.first().map(import::text).unwrap_or_default();
+                    let id = row
+                        .cells
+                        .get(id_column)
+                        .map(import::text)
+                        .unwrap_or_default();
                     record(&mut report, row.number, &id, &problems).with_context(unwritable)?;
                 }
                 Some(row.done)
@@ -1569,6 +1565,7 @@ fn record(report: &mut BufWriter<File>, row: u64, id: &str, errors: &[String]) -
 /// type its values are read as and the values of the first rows.
 fn preview(
     header: &Row,
+    id_column: usize,
     columns: &[Column],
     sample: &[Row],
     properties: &BTreeMap<String, &SourceProperty>,
@@ -1588,7 +1585,7 @@ fn preview(
         .chain(sample.iter().map(|row| format!("Row {}", row.number)))
         .collect();
     let mut table = table(&titles.iter().map(String::as_str).collect::<Vec<_>>());
-    table.add_row(line(0, "entry id".to_owned()));
+    table.add_row(line(id_column, "entry id".to_owned()));
     table.add_rows(columns.iter().map(|column| {
         let reads_as = match properties.get(&column.property.to_lowercase()) {
             Some(property) if property.kind.is_some() => type_name(property),

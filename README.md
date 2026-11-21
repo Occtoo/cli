@@ -82,12 +82,13 @@ sku,name(en),name(sv),price,tags
 sku-1,Blue chair,Blå stol,100.5,summer|sale
 ```
 
-The first column is the entry id; every other column is a property, `name(en)` being its value in
-one language. A value is read as the type of its property (`100.5` is a number for a Decimal
-property), an empty cell clears the value of a property that has a type, and a column without a property creates one. In an
-Avro file every record is an entry and every field a property; `occtoo sources import --help` lists
-the field types. Rows that cannot be imported are skipped and listed, with the reason, in a file
-named at the end, and the command then exits with an error.
+The column named `id`, or else the first column, is the entry id; every other column is a
+property, `name(en)` being its value in one language. A value is read as the type of its property
+(`100.5` is a number for a Decimal property), an empty cell clears the value of a property that
+has a type, and a column without a property creates one. In an Avro file every record is an entry
+and every field a property; `occtoo sources import --help` lists the field types. Rows that cannot
+be imported are skipped and listed, with the reason, in a file named at the end, and the command
+then exits with an error.
 
 A few entries can also be typed in, or given as the JSON the API takes:
 

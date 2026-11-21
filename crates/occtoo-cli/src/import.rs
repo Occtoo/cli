@@ -61,18 +61,25 @@ pub fn delimiter(header_line: &str) -> u8 {
         .map_or(b',', |(candidate, _)| candidate)
 }
 
-/// The property columns of a header row, or everything that is wrong with the header. The first
-/// column holds the entry id; every other one is named `property` or `property(language)`.
-pub fn columns(header: &[Value]) -> Result<Vec<Column>, Vec<String>> {
+/// Where the entry id is in a row: the column named `id`, ignoring case, or else the first one.
+pub fn id_column(header: &[Value]) -> usize {
+    header
+        .iter()
+        .position(|name| text(name).eq_ignore_ascii_case("id"))
+        .unwrap_or(0)
+}
+
+/// The property columns of a header row, or everything that is wrong with the header. Column
+/// `id` holds the entry id; every other one is named `property` or `property(language)`.
+pub fn columns(header: &[Value], id: usize) -> Result<Vec<Column>, Vec<String>> {
     let names: Vec<(usize, String)> = header
         .iter()
         .map(text)
         .enumerate()
-        .skip(1)
-        .filter(|(_, name)| !name.is_empty())
+        .filter(|(index, name)| *index != id && !name.is_empty())
         .collect();
     let no_id = header
-        .first()
+        .get(id)
         .is_none_or(|cell| text(cell).is_empty())
         .then(|| "The first column, which holds the entry id, has no header.".to_owned());
     let bad_names = names.iter().filter_map(|(index, name)| {
@@ -148,14 +155,16 @@ pub fn text(cell: &Value) -> String {
     }
 }
 
-/// The entry a row stands for, or everything that is wrong with the row. `properties` are the
-/// properties of the source by lowercase id: a value is read as the type of its property.
+/// The entry a row stands for, or everything that is wrong with the row. `id_column` is where
+/// the entry id is. `properties` are the properties of the source by lowercase id: a value is
+/// read as the type of its property.
 pub fn entry(
     cells: &[Value],
+    id_column: usize,
     columns: &[Column],
     properties: &BTreeMap<String, &SourceProperty>,
 ) -> Result<SourceEntry, Vec<String>> {
-    let id = cells.first().map(text).unwrap_or_default();
+    let id = cells.get(id_column).map(text).unwrap_or_default();
     if id.is_empty() {
         return Err(vec!["The entry id is missing.".to_owned()]);
     }
@@ -164,9 +173,10 @@ pub fn entry(
     let stray = cells
         .iter()
         .enumerate()
-        .skip(1)
         .any(|(index, cell)| {
-            !text(cell).is_empty() && columns.iter().all(|column| column.index != index)
+            index != id_column
+                && !text(cell).is_empty()
+                && columns.iter().all(|column| column.index != index)
         })
         .then(|| "The row has a value in a column without a header.".to_owned());
     let read: Vec<Result<Vec<EntryValue>, String>> = columns
@@ -441,7 +451,7 @@ mod tests {
 
     #[test]
     fn columns_header_with_language_is_split() {
-        let columns = columns(&header(&["\u{feff}sku", "name(en)", "", "price"])).unwrap();
+        let columns = columns(&header(&["\u{feff}sku", "name(en)", "", "price"]), 0).unwrap();
         assert_eq!(
             columns,
             [
@@ -460,16 +470,37 @@ mod tests {
     }
 
     #[test]
+    fn id_column_is_the_one_named_id_or_else_the_first() {
+        assert_eq!(id_column(&header(&["name", " Id ", "sku"])), 1);
+        assert_eq!(id_column(&header(&["sku", "name"])), 0);
+    }
+
+    #[test]
+    fn entry_id_is_read_from_the_id_column() {
+        let names = header(&["name", "id", "sku"]);
+        let columns = columns(&names, 1).unwrap();
+        let cells = [json!("Chair"), json!("entry-1"), json!("sku-1")];
+
+        let entry = entry(&cells, 1, &columns, &BTreeMap::new()).unwrap();
+
+        assert_eq!(entry.id, "entry-1");
+        assert_eq!(entry.properties[1].id, "sku");
+    }
+
+    #[test]
     fn columns_bad_header_lists_every_problem() {
-        let errors = columns(&header(&["", "1st", "name", "name"])).unwrap_err();
+        let errors = columns(&header(&["", "1st", "name", "name"]), 0).unwrap_err();
         assert_eq!(errors.len(), 3, "{errors:?}");
     }
 
     #[test]
     fn entry_cells_are_read_as_the_type_of_their_property() {
-        let columns = columns(&header(&[
-            "id", "name(en)", "price", "stock", "active", "tags", "new", "empty",
-        ]))
+        let columns = columns(
+            &header(&[
+                "id", "name(en)", "price", "stock", "active", "tags", "new", "empty",
+            ]),
+            0,
+        )
         .unwrap();
         let known = [
             property("name", Some(PropertyType::LocalizedText), None),
@@ -494,7 +525,7 @@ mod tests {
             json!(""),
         ];
 
-        let entry = entry(&cells, &columns, &properties).unwrap();
+        let entry = entry(&cells, 0, &columns, &properties).unwrap();
 
         assert_eq!(
             serde_json::to_value(&entry).unwrap(),
@@ -512,27 +543,27 @@ mod tests {
 
     #[test]
     fn entry_bad_row_lists_every_problem() {
-        let columns = columns(&header(&["id", "stock"])).unwrap();
+        let columns = columns(&header(&["id", "stock"]), 0).unwrap();
         let stock = property("stock", Some(PropertyType::Integer), None);
         let properties = BTreeMap::from([("stock".to_owned(), &stock)]);
         let cells = [json!("sku 1"), json!("many"), json!("stray")];
 
-        let errors = entry(&cells, &columns, &properties).unwrap_err();
+        let errors = entry(&cells, 0, &columns, &properties).unwrap_err();
 
         assert_eq!(errors.len(), 3, "{errors:?}");
         assert!(errors[2].contains("stock: `many` is not a whole number"));
         assert_eq!(
-            entry(&[json!("")], &columns, &properties).unwrap_err(),
+            entry(&[json!("")], 0, &columns, &properties).unwrap_err(),
             ["The entry id is missing."]
         );
     }
 
     #[test]
     fn entry_map_cell_gives_one_value_per_language() {
-        let columns = columns(&header(&["id", "name"])).unwrap();
+        let columns = columns(&header(&["id", "name"]), 0).unwrap();
         let cells = [json!("sku-1"), json!({ "en": "Chair", "sv": "Stol" })];
 
-        let entry = entry(&cells, &columns, &BTreeMap::new()).unwrap();
+        let entry = entry(&cells, 0, &columns, &BTreeMap::new()).unwrap();
 
         assert_eq!(entry.properties.len(), 2);
         assert_eq!(entry.properties[1].language.as_deref(), Some("sv"));

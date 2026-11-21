@@ -263,6 +263,44 @@ fn sources_import_avro_reads_one_entry_per_record() {
 }
 
 #[test]
+fn sources_import_id_column_that_is_not_first_holds_the_entry_id() {
+    let server = MockServer::start();
+    properties(&server, json!([property("name", "Text", None)]));
+    let csv = file(
+        "import_id_column.csv",
+        b"name,ID,sku\nChair,entry-1,sku-1\n",
+    );
+    let sent = server.mock(|when, then| {
+        when.method(POST).path("/v1/sources/products").json_body(
+            json!({ "entries": [{ "id": "entry-1", "properties": [
+                { "id": "name", "value": "Chair" },
+                { "id": "sku", "value": "sku-1" },
+            ]}]}),
+        );
+        then.status(202).json_body(accepted(1));
+    });
+
+    let output = occtoo(
+        &server,
+        &[
+            "sources",
+            "import",
+            "products",
+            csv.to_str().unwrap(),
+            "--yes",
+        ],
+        "",
+    );
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    sent.assert();
+}
+
+#[test]
 fn sources_import_without_yes_or_terminal_shows_the_sample_and_writes_nothing() {
     let server = MockServer::start();
     properties(&server, json!([]));
