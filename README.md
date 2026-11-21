@@ -69,6 +69,34 @@ occtoo sources properties delete products price     # asks first; --yes in a scr
 occtoo sources folders media                        # every folder, by path
 ```
 
+Entries come from a CSV, Excel or Avro file. The file is sent as it is read, so its size does not
+matter:
+
+```bash
+occtoo sources import products products.xlsx        # shows the columns and first rows, then asks
+occtoo sources import products export.csv --yes --output json
+```
+
+```csv
+sku,name(en),name(sv),price,tags
+sku-1,Blue chair,Blå stol,100.5,summer|sale
+```
+
+The column named `id`, or else the first column, is the entry id; every other column is a
+property, `name(en)` being its value in one language. A value is read as the type of its property
+(`100.5` is a number for a Decimal property), an empty cell clears the value of a property that
+has a type, and a column without a property creates one. In an Avro file every record is an entry
+and every field a property; `occtoo sources import --help` lists the field types. Rows that cannot
+be imported are skipped and listed, with the reason, in a file named at the end, and the command
+then exits with an error.
+
+A few entries can also be typed in, or given as the JSON the API takes:
+
+```bash
+occtoo sources ingest products                      # answer prompts
+occtoo sources ingest products --file entries.json  # {"entries": [{"id": "sku-1", "properties": [...]}]}
+```
+
 ## Applications
 
 An application is a client id and secret that a program signs in with, and a list of what it may

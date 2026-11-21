@@ -27,6 +27,9 @@ console.workspace = true
 base64.workspace = true
 fastrand.workspace = true
 futures-util.workspace = true
+apache-avro.workspace = true
+calamine.workspace = true
+csv.workspace = true
 
 [dev-dependencies]
 httpmock.workspace = true

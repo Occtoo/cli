@@ -15,9 +15,15 @@ use crate::Endpoints;
 use crate::input::{can_prompt, confirmed, json_input};
 use crate::output::{Output, print_json, short_time, table};
 
+mod import;
+mod ingest;
+
 const PICK_LIMIT: usize = 500;
 const PICK_ROWS: usize = 15;
 const PROPERTY_LIMIT: usize = 1000;
+// ponytail: the ceiling on entries per request is set per organization and 500 is what Occtoo
+// Studio sends. Read the ceiling from the API if organizations with a lower one show up.
+const BATCH: usize = 500;
 const PROPERTY_TYPES: [(PropertyType, &str); 9] = [
     (PropertyType::Text, "one string"),
     (PropertyType::LocalizedText, "one string per language"),
@@ -100,6 +106,82 @@ pub enum SourcesCommand {
         /// Read the changes from this JSON file
         #[arg(long, short)]
         file: Option<PathBuf>,
+        /// Output format
+        #[arg(long, short, value_enum)]
+        output: Option<Output>,
+    },
+    /// Write a few entries to a source: answer prompts in a terminal, or give JSON through
+    /// --file or stdin. For a CSV, Excel or Avro file, see `occtoo sources import`
+    #[command(
+        after_help = "JSON input, as the API takes it. An entry with \"delete\": true is removed:\n  \
+        {\"entries\": [\n    \
+          {\"id\": \"sku-1\", \"properties\": [\n      \
+            {\"id\": \"name\", \"value\": \"Blue chair\", \"language\": \"en\"},\n      \
+            {\"id\": \"price\", \"value\": 100.5},\n      \
+            {\"id\": \"tags\", \"value\": [\"summer\", \"sale\"]}\n    \
+          ]},\n    \
+          {\"id\": \"sku-old\", \"delete\": true}\n  \
+        ]}\n\n\
+        A value is a string, a number, true or false, a list of strings, or null to clear it, and \
+        has to fit the type of its property. A property the source does not have yet is created \
+        with the type of its first value.\n\n\
+        Examples:\n  \
+        occtoo sources ingest products\n  \
+        occtoo sources ingest products --file entries.json"
+    )]
+    Ingest {
+        /// Source id
+        source: String,
+        /// Read the entries from this JSON file
+        #[arg(long, short)]
+        file: Option<PathBuf>,
+        /// Output format
+        #[arg(long, short, value_enum)]
+        output: Option<Output>,
+    },
+    /// Import the entries of a CSV, Excel or Avro file. Shows what it found in the file and asks
+    /// before it writes
+    #[command(
+        after_help = "The file is read as it is sent, so its size does not matter. Rows that cannot be \
+        imported are skipped and listed, with the reason, in a file whose path is printed at the end.\n\n\
+        CSV (.csv, .tsv, .txt) and Excel (.xlsx, first worksheet):\n  \
+        The first row names the columns. The column named `id`, or else the first column, holds \
+        the entry id; every other column \
+        is a property, named `price`, or `name(en)` for a value in one language:\n    \
+        sku,name(en),name(sv),price,tags\n    \
+        sku-1,Blue chair,Blå stol,100.5,summer|sale\n  \
+        CSV is UTF-8, separated by comma, semicolon, tab or pipe.\n\n\
+        Avro (.avro, object container file, uncompressed or deflate):\n  \
+        One record per entry. The field named `id`, or else the first field, is the entry id; \
+        every other field is a property named after the field:\n    \
+        string, enum, uuid               text\n    \
+        int, long, float, double         number\n    \
+        boolean                          true or false\n    \
+        timestamp-millis/micros/nanos    timestamp\n    \
+        date                             text, as 2026-11-20\n    \
+        array of strings                 list\n    \
+        map of strings                   one text per language, the key being the language\n    \
+        map of arrays of strings         one list per language\n    \
+        union with null                  null clears the value\n\n\
+        A value is read as the type of its property: `12.5` becomes a number for a Decimal \
+        property, `a|b` a list for a List property with the delimiter `|`. An empty cell clears the \
+        value of a property that has a type. A column the source has no property for creates one from the values it gets; set \
+        the type first with `occtoo sources properties set` to decide it yourself.\n\n\
+        Examples:\n  \
+        occtoo sources import products products.xlsx\n  \
+        occtoo sources import products export.csv --delimiter ';' --yes --output json"
+    )]
+    Import {
+        /// Source id
+        source: String,
+        /// The file to import
+        file: PathBuf,
+        /// What separates the values of a CSV file. Told from the header row when left out
+        #[arg(long)]
+        delimiter: Option<char>,
+        /// Import without asking
+        #[arg(long, short)]
+        yes: bool,
         /// Output format
         #[arg(long, short, value_enum)]
         output: Option<Output>,
@@ -277,6 +359,18 @@ pub async fn run(command: SourcesCommand, endpoints: &Endpoints) -> Result<()> {
         SourcesCommand::Edit { id, file, output } => {
             edit(endpoints, id, file.as_deref(), output).await
         }
+        SourcesCommand::Ingest {
+            source,
+            file,
+            output,
+        } => ingest::run(endpoints, &source, file.as_deref(), output).await,
+        SourcesCommand::Import {
+            source,
+            file,
+            delimiter,
+            yes,
+            output,
+        } => import::run(endpoints, &source, &file, delimiter, yes, output).await,
         SourcesCommand::Properties(PropertiesCommand::Set {
             source,
             property,

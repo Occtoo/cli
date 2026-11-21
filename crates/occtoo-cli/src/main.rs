@@ -10,6 +10,7 @@ mod commands {
 }
 mod credentials;
 mod identity;
+mod import;
 mod input;
 mod output;
 mod profiles;

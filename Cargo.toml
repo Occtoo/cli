@@ -11,12 +11,15 @@ repository = "https://github.com/Occtoo/cli"
 [workspace.dependencies]
 occtoo = { path = "crates/occtoo" }
 anyhow = "1.0.104"
+apache-avro = { version = "0.23.0", default-features = false }
 base64 = "0.23.1"
+calamine = "0.38.0"
 clap = { version = "4.6.8", features = ["derive", "env"] }
 clap_complete = "4.6.12"
 cliclack = "0.5.7"
 comfy-table = "8.0.1"
 console = "0.16.6"
+csv = "1.4.0"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 fastrand = "2.5.0"
 httpmock = "0.9.0"
