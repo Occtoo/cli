@@ -194,14 +194,15 @@ pub struct SourceEntry {
 }
 
 /// One value of an entry.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EntryValue {
     /// Id of the property the value belongs to.
     pub id: String,
     /// A string, number, boolean, null or list of strings, matching the type of the property.
     pub value: Value,
     /// Language of the value. Required for localized properties, `None` for the others.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
 }
 

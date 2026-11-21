@@ -83,6 +83,17 @@ impl Error {
             _ => false,
         }
     }
+
+    /// The validation messages of a refused request, keyed by the place in the request each is
+    /// about, for example `entries[3].properties[0].value`. Empty for every other error.
+    pub fn field_errors(&self) -> BTreeMap<String, Vec<String>> {
+        match self {
+            Error::Api { body, .. } => serde_json::from_str::<Problem>(body)
+                .map(|problem| problem.errors)
+                .unwrap_or_default(),
+            _ => BTreeMap::new(),
+        }
+    }
 }
 
 fn denial(code: &str, description: Option<&str>) -> String {
@@ -140,6 +151,19 @@ mod tests {
         assert_eq!(
             problem(r#"{"message":"Invalid filter."}"#),
             "Invalid filter."
+        );
+    }
+
+    #[test]
+    fn field_errors_validation_body_is_keyed_by_place() {
+        let error = Error::Api {
+            status: StatusCode::BAD_REQUEST,
+            trace_id: String::new(),
+            body: r#"{"errors":{"entries[1].id":["Entry id is required."]}}"#.to_owned(),
+        };
+        assert_eq!(
+            error.field_errors()["entries[1].id"],
+            ["Entry id is required."]
         );
     }
 
