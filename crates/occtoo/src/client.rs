@@ -34,6 +34,11 @@ fn traceparent(trace_id: u128, span_id: u64) -> String {
     format!("00-{trace_id:032x}-{span_id:016x}-01")
 }
 
+/// The `If-Match` header value for an `etag` the API gave: a strong entity tag.
+pub(crate) fn if_match(etag: u32) -> String {
+    format!("\"{etag}\"")
+}
+
 /// Authenticated client for the Occtoo API.
 pub struct Client {
     http: reqwest::Client,
@@ -211,6 +216,11 @@ fn not_reached(source: reqwest::Error) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn if_match_etag_is_a_quoted_strong_entity_tag() {
+        assert_eq!(if_match(7), "\"7\"");
+    }
 
     #[test]
     fn traceparent_small_ids_pads_to_w3c_widths() {

@@ -1,12 +1,13 @@
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use clap::{Subcommand, ValueEnum};
 use comfy_table::Table;
 use occtoo::{
-    Client, NewSource, PropertyDefinition, PropertyType, Source, SourceChanges, SourceFilter,
-    SourceProperty, SourceStatus, SourceType,
+    Client, NamedProperty, NewSource, PropertyDefinition, PropertyType, Source, SourceChanges,
+    SourceFilter, SourceProperty, SourceStatus, SourceType,
 };
 use serde::{Deserialize, Serialize};
 
@@ -16,12 +17,14 @@ use crate::input::{can_prompt, confirmed, json_input};
 use crate::output::{Output, print_json, short_time, table};
 
 mod entries;
+pub(in crate::commands) mod folders;
 mod import;
 mod ingest;
 
 const PICK_LIMIT: usize = 500;
 const PICK_ROWS: usize = 15;
 const PROPERTY_LIMIT: usize = 1000;
+const POLL_INTERVAL: Duration = Duration::from_secs(2);
 // ponytail: the ceiling on entries per request is set per organization and 500 is what Occtoo
 // Studio sends. Read the ceiling from the API if organizations with a lower one show up.
 const BATCH: usize = 500;
@@ -193,10 +196,45 @@ pub enum SourcesCommand {
     /// Add, change and remove the properties of a source
     #[command(subcommand)]
     Properties(PropertiesCommand),
-    /// List the folders of a source
-    Folders {
+    /// List, create, rename, move and delete the folders of a source
+    #[command(subcommand)]
+    Folders(FoldersCommand),
+    /// Remove every entry of a source and keep the source, its properties and folders
+    ///
+    /// The entries are removed in the background. Until that is done the source has the status
+    /// Purging and takes no new entries.
+    Purge {
         /// Source id
         id: String,
+        /// Remove without asking
+        #[arg(long, short)]
+        yes: bool,
+        /// Wait until the entries are removed
+        #[arg(long)]
+        wait: bool,
+        /// Output format
+        #[arg(long, short, value_enum)]
+        output: Option<Output>,
+    },
+    /// Delete a source with its properties, folders and entries
+    ///
+    /// Refused while a card definition uses the source. To empty a source and keep it, see
+    /// `occtoo sources purge`.
+    Delete {
+        /// Source id
+        id: String,
+        /// Delete without asking
+        #[arg(long, short)]
+        yes: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum FoldersCommand {
+    /// List the folders of a source
+    List {
+        /// Source id
+        source: String,
         /// Only the folders directly inside the folder with this id
         #[arg(long)]
         parent: Option<String>,
@@ -206,6 +244,69 @@ pub enum SourcesCommand {
         /// Output format
         #[arg(long, short, value_enum)]
         output: Option<Output>,
+    },
+    /// Create a folder
+    #[command(
+        after_help = "A folder is named by its path from the top of the source, as `occtoo sources \
+        folders list` shows the names: campaigns/spring. The last name of the path is the name of \
+        the new folder; in paths it appears without anything but letters and digits, so \
+        `Spring 2026` gets the path name `Spring2026`.\n\n\
+        Examples:\n  \
+        occtoo sources folders create productImages campaigns\n  \
+        occtoo sources folders create productImages \"campaigns/Spring 2026\" --parents\n  \
+        occtoo sources folders create productImages campaigns/ss26 --name \"Spring/Summer 2026\""
+    )]
+    Create {
+        /// Source id
+        source: String,
+        /// Path of the new folder, from the top of the source
+        path: String,
+        /// Display name, when it differs from the last name of the path
+        #[arg(long)]
+        name: Option<String>,
+        /// Create the folders above it that do not exist yet
+        #[arg(long, short)]
+        parents: bool,
+        /// Output format
+        #[arg(long, short, value_enum)]
+        output: Option<Output>,
+    },
+    /// Change the display name of a folder. Its path stays as it is
+    Rename {
+        /// Source id
+        source: String,
+        /// Path of the folder, from the top of the source
+        path: String,
+        /// New display name
+        name: String,
+        /// Output format
+        #[arg(long, short, value_enum)]
+        output: Option<Output>,
+    },
+    /// Move a folder, with everything in it, into another folder of the source
+    #[command(after_help = "Examples:\n  \
+        occtoo sources folders move productImages campaigns/spring archive\n  \
+        occtoo sources folders move productImages archive/spring /      (to the top of the source)")]
+    Move {
+        /// Source id
+        source: String,
+        /// Path of the folder to move, from the top of the source
+        path: String,
+        /// Path of the folder to move it into; `/` is the top of the source
+        into: String,
+        /// Output format
+        #[arg(long, short, value_enum)]
+        output: Option<Output>,
+    },
+    /// Delete a folder with the folders in it and the entries they hold
+    Delete {
+        /// Source id
+        source: String,
+        /// Path of the folder, from the top of the source
+        path: String,
+        /// Delete without asking
+        #[arg(long, short)]
+        yes: bool,
     },
 }
 
@@ -246,22 +347,26 @@ pub enum EntriesCommand {
 #[derive(Subcommand)]
 pub enum PropertiesCommand {
     /// Create a property, or change it when it exists: prompts in a terminal, or JSON through
-    /// --file or stdin
+    /// --file or stdin. Without a property id, several at once from JSON
     #[command(
         after_help = "JSON input, every field optional. A field left out stays as it is; a new property \
         without displayName is named after its id:\n  \
         {\"displayName\": \"Tags\", \"type\": \"List\", \"delimiter\": \",\", \"description\": \"...\"}\n\n\
+        Without a property id the JSON lists the properties, each with its id. They are saved \
+        together: one that is not valid refuses them all.\n  \
+        {\"properties\": [{\"id\": \"price\", \"type\": \"Decimal\"}, {\"id\": \"tags\", \"type\": \"List\", \"delimiter\": \"|\"}]}\n\n\
         Property types: Text, LocalizedText, List, LocalizedList, Boolean, Integer, Decimal, \
         Timestamp, Wildcard\n\
         Changing the type re-indexes the stored values in the background.\n\n\
         Examples:\n  \
-        echo '{\"type\": \"Decimal\"}' | occtoo sources properties set products price"
+        echo '{\"type\": \"Decimal\"}' | occtoo sources properties set products price\n  \
+        occtoo sources properties set products --file properties.json"
     )]
     Set {
         /// Source id
         source: String,
-        /// Property id
-        property: String,
+        /// Property id. Left out, the JSON input lists several properties
+        property: Option<String>,
         /// Read the property from this JSON file
         #[arg(long, short)]
         file: Option<PathBuf>,
@@ -269,12 +374,13 @@ pub enum PropertiesCommand {
         #[arg(long, short, value_enum)]
         output: Option<Output>,
     },
-    /// Delete a property and its values
+    /// Delete properties and their values
     Delete {
         /// Source id
         source: String,
-        /// Property id
-        property: String,
+        /// Property ids
+        #[arg(required = true)]
+        properties: Vec<String>,
         /// Delete without asking
         #[arg(long, short)]
         yes: bool,
@@ -333,6 +439,13 @@ struct PropertyInput {
     kind: Option<PropertyType>,
     delimiter: Option<String>,
     description: Option<String>,
+}
+
+/// What `properties set` reads from JSON when no property is named.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PropertiesInput {
+    properties: Vec<PropertyInput>,
 }
 
 /// What `properties set` reads from JSON.
@@ -422,18 +535,25 @@ pub async fn run(command: SourcesCommand, endpoints: &Endpoints) -> Result<()> {
             property,
             file,
             output,
-        }) => set_property(endpoints, &source, &property, file.as_deref(), output).await,
+        }) => match property {
+            Some(property) => {
+                set_property(endpoints, &source, &property, file.as_deref(), output).await
+            }
+            None => set_properties(endpoints, &source, file.as_deref(), output).await,
+        },
         SourcesCommand::Properties(PropertiesCommand::Delete {
             source,
-            property,
+            properties,
             yes,
-        }) => delete_property(endpoints, &source, &property, yes).await,
-        SourcesCommand::Folders {
+        }) => delete_properties(endpoints, &source, &properties, yes).await,
+        SourcesCommand::Folders(command) => folders::run(command, endpoints).await,
+        SourcesCommand::Purge {
             id,
-            parent,
-            limit,
+            yes,
+            wait,
             output,
-        } => folders(endpoints, &id, parent.as_deref(), limit as usize, output).await,
+        } => purge(endpoints, &id, yes, wait, output).await,
+        SourcesCommand::Delete { id, yes } => delete(endpoints, &id, yes).await,
     }
 }
 
@@ -482,51 +602,153 @@ async fn set_property(
     }
 }
 
-async fn delete_property(
+/// Creates or changes several properties in one request, from `{"properties": [...]}`. A
+/// property keeps its name when the input gives none.
+async fn set_properties(
     endpoints: &Endpoints,
     source_id: &str,
-    property_id: &str,
+    file: Option<&Path>,
+    output: Option<Output>,
+) -> Result<()> {
+    let input: PropertiesInput = json_input(file)?.with_context(|| {
+        format!(
+            "pass the property to set: occtoo sources properties set {source_id} <PROPERTY>, \
+             or give several as JSON through --file or stdin"
+        )
+    })?;
+    if input
+        .properties
+        .iter()
+        .any(|property| property.kind == Some(PropertyType::Unknown))
+    {
+        bail!("unknown property type; see --help for the property types");
+    }
+    let client = auth::client(endpoints).await?;
+    let current = client
+        .list_source_properties(source_id, PROPERTY_LIMIT)
+        .await?;
+    let properties: Vec<NamedProperty> = input
+        .properties
+        .into_iter()
+        .map(|input| {
+            let current_name = current
+                .iter()
+                .find(|property| property.id.eq_ignore_ascii_case(&input.id))
+                .map(|property| property.display_name.clone());
+            NamedProperty {
+                definition: PropertyDefinition {
+                    display_name: input
+                        .display_name
+                        .or(current_name)
+                        .unwrap_or_else(|| input.id.clone()),
+                    kind: input.kind,
+                    delimiter: input.delimiter,
+                    description: input.description,
+                },
+                id: input.id,
+            }
+        })
+        .collect();
+    let saved = client
+        .upsert_source_properties(source_id, &properties)
+        .await?;
+    eprintln!("Saved {} properties", saved.len());
+    match output {
+        Some(Output::Json) => print_json(&saved),
+        _ => {
+            println!("{}", properties_table(&saved));
+            Ok(())
+        }
+    }
+}
+
+async fn delete_properties(
+    endpoints: &Endpoints,
+    source_id: &str,
+    property_ids: &[String],
     yes: bool,
 ) -> Result<()> {
     let client = auth::client(endpoints).await?;
-    let question =
-        format!("Delete property `{property_id}` of source `{source_id}` and its values?");
+    let named = property_ids
+        .iter()
+        .map(|id| format!("`{id}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let question = match property_ids {
+        [_] => format!("Delete property {named} of source `{source_id}` and its values?"),
+        _ => format!("Delete the properties {named} of source `{source_id}` and their values?"),
+    };
     if !confirmed(&question, yes)? {
         eprintln!("Nothing deleted");
         return Ok(());
     }
-    client
-        .delete_source_property(source_id, property_id)
-        .await?;
-    eprintln!("Deleted property {property_id}");
+    match property_ids {
+        [id] => client.delete_source_property(source_id, id).await?,
+        ids => client.delete_source_properties(source_id, ids).await?,
+    }
+    eprintln!("Deleted {named}");
     Ok(())
 }
 
-async fn folders(
+async fn delete(endpoints: &Endpoints, id: &str, yes: bool) -> Result<()> {
+    let client = auth::client(endpoints).await?;
+    let question = format!("Delete source `{id}` with its properties, folders and entries?");
+    if !confirmed(&question, yes)? {
+        eprintln!("Nothing deleted");
+        return Ok(());
+    }
+    client.delete_source(id).await?;
+    eprintln!("Deleted source {id}. Its entries are cleaned up in the background.");
+    Ok(())
+}
+
+async fn purge(
     endpoints: &Endpoints,
     id: &str,
-    parent_id: Option<&str>,
-    limit: usize,
+    yes: bool,
+    wait: bool,
     output: Option<Output>,
 ) -> Result<()> {
-    let folders = auth::client(endpoints)
-        .await?
-        .list_source_folders(id, parent_id, limit)
-        .await?;
-    if let Some(Output::Json) = output {
-        return print_json(&folders);
+    let client = auth::client(endpoints).await?;
+    let question = format!(
+        "Remove every entry of source `{id}`? The source, its properties and folders stay."
+    );
+    if !confirmed(&question, yes)? {
+        eprintln!("Nothing removed");
+        return Ok(());
     }
-    let mut table = table(&["Path", "Name", "Id", "Updated (UTC)"]);
-    table.add_rows(folders.iter().map(|folder| {
-        vec![
-            folder.path.clone(),
-            folder.display_name.clone(),
-            folder.id.clone(),
-            short_time(&folder.updated_at),
-        ]
-    }));
-    println!("{table}");
-    Ok(())
+    let started = client.purge_source(id).await?;
+    let source = match wait {
+        false => {
+            eprintln!(
+                "Removing the entries of {id} in the background. `occtoo sources show {id}` \
+                 has the status Purging until it is done."
+            );
+            started
+        }
+        true => {
+            let spinner = cliclack::spinner();
+            spinner.start(format!("Removing the entries of {id}"));
+            let purged = purged(&client, id).await;
+            match &purged {
+                Ok(_) => spinner.stop(format!("Removed the entries of {id}")),
+                Err(_) => spinner.error("Stopped waiting"),
+            }
+            purged?
+        }
+    };
+    print_source(&source, output)
+}
+
+/// Waits until a source is no longer being purged.
+async fn purged(client: &Client, id: &str) -> Result<Source> {
+    loop {
+        let source = client.source(id).await?;
+        if source.status != SourceStatus::Purging {
+            return Ok(source);
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 async fn list(
@@ -611,6 +833,7 @@ fn validated(input: CreateInput) -> Result<CreateInput> {
 
 // ponytail: one request per property, one at a time. Send them concurrently if sources with
 // hundreds of properties make create slow.
+/// Creates the properties of a new source in one request: all of them, or none.
 async fn create_properties(
     client: &Client,
     source_id: &str,
@@ -619,32 +842,22 @@ async fn create_properties(
     if inputs.is_empty() {
         return Ok(Vec::new());
     }
-    let progress = cliclack::progress_bar(inputs.len() as u64);
-    progress.start("Creating properties");
-    let mut created = Vec::with_capacity(inputs.len());
-    for input in inputs {
-        let outcome = client
-            .upsert_source_property(source_id, &input.id, &input.definition())
-            .await;
-        match outcome {
-            Ok(property) => {
-                created.push(property);
-                progress.inc(1);
-            }
-            Err(error) => {
-                progress.error("Stopped");
-                return Err(anyhow::Error::new(error).context(format!(
-                    "source `{source_id}` now exists with {} of {} properties; \
-                     property `{}` could not be created",
-                    created.len(),
-                    inputs.len(),
-                    input.id
-                )));
-            }
-        }
-    }
-    progress.stop(format!("Created {} properties", created.len()));
-    Ok(created)
+    let properties: Vec<NamedProperty> = inputs
+        .iter()
+        .map(|input| NamedProperty {
+            id: input.id.clone(),
+            definition: input.definition(),
+        })
+        .collect();
+    client
+        .upsert_source_properties(source_id, &properties)
+        .await
+        .with_context(|| {
+            format!(
+                "source `{source_id}` now exists without its properties; fix them and run \
+                 `occtoo sources properties set {source_id}` with {{\"properties\": [...]}}"
+            )
+        })
 }
 
 async fn edit(

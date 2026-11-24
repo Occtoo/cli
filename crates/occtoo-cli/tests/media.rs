@@ -159,34 +159,84 @@ fn media_upload_folder_mirrors_folders_skips_what_is_stored_and_confirms() {
 }
 
 #[test]
-fn media_upload_missing_folder_stops_before_anything_is_written() {
+fn media_upload_creates_the_folders_the_source_does_not_have() {
     let server = MockServer::start();
     let photos = photos("upload_missing_folder");
     folders(&server, json!([folder("root", None, "Images")]));
-    let written = server.mock(|when, then| {
-        when.method(PUT);
-        then.status(500);
+    let created_photos = server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/sources/images/folders")
+            .json_body(json!({
+                "parentId": "root", "displayName": "photos", "safeName": "photos"
+            }));
+        then.status(201)
+            .json_body(folder("f-photos", Some("root"), "photos"));
     });
+    let created_shoes = server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/sources/images/folders")
+            .json_body(json!({
+                "parentId": "f-photos", "displayName": "shoes", "safeName": "shoes"
+            }));
+        then.status(201)
+            .json_body(folder("f-shoes", Some("f-photos"), "shoes"));
+    });
+    server.mock(|when, then| {
+        when.method(GET).path("/v1/assets/images");
+        then.status(200).json_body(json!({}));
+    });
+    let link = |file: &str| json!({ "uploadUrl": server.url(format!("/blob/{file}")), "expiresAt": "2026-11-20T13:30:00+00:00" });
+    let hero = server.mock(|when, then| {
+        when.method(PUT).path("/v1/assets/images").json_body(json!({
+            "folderId": "f-photos",
+            "assets": [{ "entryKey": "hero", "filename": "hero.jpg" }]
+        }));
+        then.status(200)
+            .json_body(json!({ "initialized": { "hero": link("hero.jpg") }, "failed": {} }));
+    });
+    let front = server.mock(|when, then| {
+        when.method(PUT).path("/v1/assets/images").json_body(json!({
+            "folderId": "f-shoes",
+            "assets": [{ "entryKey": "front", "filename": "front.jpg" }]
+        }));
+        then.status(200)
+            .json_body(json!({ "initialized": { "front": link("front.jpg") }, "failed": {} }));
+    });
+    server.mock(|when, then| {
+        when.method(PUT).path_prefix("/blob/");
+        then.status(201);
+    });
+    server.mock(|when, then| {
+        when.method(POST).path("/v1/assets/images/complete");
+        then.status(200).json_body(json!({
+            "completed": { "hero": stored("hero.jpg", 4), "front": stored("front.jpg", 5) },
+            "failed": {}
+        }));
+    });
+    let arguments = [
+        "media",
+        "upload",
+        photos.to_str().unwrap(),
+        "--to",
+        "images",
+    ];
 
-    let output = occtoo(
-        &server,
-        &[
-            "media",
-            "upload",
-            photos.to_str().unwrap(),
-            "--to",
-            "images",
-        ],
-    );
-
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success());
+    let planned = occtoo(&server, &[&arguments[..], &["--dry-run"]].concat());
     assert!(
-        stderr.contains("has no folder photos, photos/shoes"),
-        "{stderr}"
+        String::from_utf8_lossy(&planned.stderr)
+            .contains("Would create the folders: photos, photos/shoes")
     );
-    assert!(stderr.contains("--flatten"), "{stderr}");
-    written.assert_calls(0);
+    created_photos.assert_calls(0);
+
+    let output = occtoo(&server, &[&arguments[..], &["--output", "json"]].concat());
+
+    let outcomes = stdout_json(&output);
+    created_photos.assert();
+    created_shoes.assert();
+    hero.assert();
+    front.assert();
+    assert_eq!(outcomes.as_array().unwrap().len(), 2);
+    assert_eq!(outcomes[1]["status"], "uploaded");
 }
 
 #[test]

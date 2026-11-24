@@ -4,8 +4,8 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand, ValueEnum};
 use comfy_table::Table;
 use occtoo::{
-    CardEntries, CardEntry, CardEntrySearch, CardEntrySort, EntryReadiness, Facet, ReadinessState,
-    SortDirection,
+    CardEntries, CardEntry, CardEntrySearch, CardEntrySort, CardFilter, CardStatus, EntryReadiness,
+    Facet, ReadinessState, SortDirection,
 };
 use serde_json::{Value, json};
 
@@ -14,14 +14,122 @@ use crate::Endpoints;
 use crate::input::json_input;
 use crate::output::{Output, print_json, short_time, table, value_text};
 
+mod definitions;
+
 /// The most entries the API returns in one page.
 const PAGE: u32 = 100;
 
+const CARD_HELP: &str = "A card definition says which properties of which sources make up the \
+    entries of a card. Property changes are saved first and put to use later: `create` and `edit` \
+    save them as pending, `occtoo cards activate` rebuilds the entries with them.\n\n\
+    JSON input of `create` (description, tags, displayOptions and properties are optional):\n  \
+    {\"id\": \"product\", \"name\": \"Product\", \"displayOptions\": {\"name\": \"title\"},\n   \
+    \"properties\": [\n     \
+    {\"id\": \"title\", \"sourceId\": \"products\", \"sourcePropertyId\": \"title\", \"type\": \"Text\", \"name\": {\"en\": \"Title\"}},\n     \
+    {\"id\": \"tags\", \"sourceId\": \"products\", \"sourcePropertyId\": \"tags\", \"type\": \"List\", \"delimiter\": \",\"}]}\n\n\
+    JSON input of `edit`, every field optional; a field left out stays as it is:\n  \
+    {\"name\": \"Product\", \"description\": \"...\", \"tags\": [\"commerce\"],\n   \
+    \"pendingChanges\": {\"set\": [{\"id\": \"color\", \"sourceId\": \"products\", \"sourcePropertyId\": \"color\", \"type\": \"Text\"}],\n                      \
+    \"remove\": [\"legacyCode\"]}}\n\
+    pendingChanges replaces everything that is pending, so send the whole set: `set` adds a \
+    property or changes one in use, `remove` drops properties in use. To start from what is \
+    pending:\n  \
+    occtoo cards show <ID> --output json | jq '{pendingChanges}' > changes.json\n\n\
+    A property id is a lowercase letter followed by letters and digits. Its type is that of the \
+    source property and cannot change once the property is in use.";
+
 #[derive(Subcommand)]
 pub enum CardsCommand {
+    /// List card definitions
+    List {
+        /// Only card definitions whose name contains this text
+        #[arg(long)]
+        name: Option<String>,
+        /// Only card definitions with this status
+        #[arg(long, value_enum)]
+        status: Option<StatusArg>,
+        /// Maximum number of card definitions to return
+        #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u32).range(1..))]
+        limit: u32,
+        /// Output format
+        #[arg(long, short, value_enum)]
+        output: Option<Output>,
+    },
+    /// Show a card definition: its properties in use and the changes that are pending
+    Show {
+        /// Card definition id
+        id: String,
+        /// Output format
+        #[arg(long, short, value_enum)]
+        output: Option<Output>,
+    },
+    /// Create a card definition as a draft: answer prompts in a terminal to build it from a
+    /// source, or give JSON through --file or stdin
+    #[command(after_help = CARD_HELP)]
+    Create {
+        /// Read the card definition from this JSON file
+        #[arg(long, short)]
+        file: Option<PathBuf>,
+        /// Output format
+        #[arg(long, short, value_enum)]
+        output: Option<Output>,
+    },
+    /// Change a card definition: prompts for name and description in a terminal, or JSON
+    /// through --file or stdin
+    ///
+    /// Property changes are saved as pending. Nothing changes for entries until
+    /// `occtoo cards activate`.
+    #[command(after_help = CARD_HELP)]
+    Edit {
+        /// Card definition id
+        id: String,
+        /// Read the changes from this JSON file
+        #[arg(long, short)]
+        file: Option<PathBuf>,
+        /// Output format
+        #[arg(long, short, value_enum)]
+        output: Option<Output>,
+    },
+    /// Put the pending property changes to use and wait until the entries are rebuilt
+    ///
+    /// Ctrl-C stops the waiting, not the rebuilding: `show` tells whether the card definition
+    /// is still Updating or Active.
+    Activate {
+        /// Card definition id
+        id: String,
+        /// Output format
+        #[arg(long, short, value_enum)]
+        output: Option<Output>,
+    },
+    /// Throw away the pending property changes and keep the properties in use
+    Discard {
+        /// Card definition id
+        id: String,
+        /// Discard without asking
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Delete a card definition for good
+    ///
+    /// Refused while destination endpoints, relations or segments use the card.
+    Delete {
+        /// Card definition id
+        id: String,
+        /// Delete without asking
+        #[arg(long, short)]
+        yes: bool,
+    },
     /// Search the entries of a card
     #[command(subcommand)]
     Entries(CardEntriesCommand),
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum StatusArg {
+    Draft,
+    Active,
+    Updating,
+    Archived,
 }
 
 #[derive(Subcommand)]
@@ -46,6 +154,7 @@ pub enum CardEntriesCommand {
         Examples:\n  \
         occtoo cards entries search products --properties name,price --sort price:desc\n  \
         occtoo cards entries search products --lifecycle <ID> --state incomplete --count\n  \
+        occtoo cards entries search products --segment summer --properties name\n  \
         occtoo cards entries search products --facet brand --limit 1\n  \
         occtoo cards entries search products --where '{\"hasValue\": {\"property\": \"image\"}}' --output json"
     )]
@@ -59,8 +168,8 @@ pub enum CardEntriesCommand {
             long,
             short,
             conflicts_with_all = [
-                "filter", "properties", "language", "sort", "lifecycle", "state", "facet", "count",
-                "limit",
+                "filter", "properties", "segment", "language", "sort", "lifecycle", "state",
+                "facet", "count", "limit",
             ]
         )]
         file: Option<PathBuf>,
@@ -78,6 +187,9 @@ pub struct QueryArgs {
     /// Properties to show, separated by commas
     #[arg(long, value_delimiter = ',', value_name = "IDS")]
     properties: Vec<String>,
+    /// Only entries in this segment of the card
+    #[arg(long, value_name = "ID")]
+    segment: Option<String>,
     /// The language the search works in, for localized values
     #[arg(long)]
     language: Option<String>,
@@ -110,6 +222,35 @@ pub enum StateArg {
 
 pub async fn run(command: CardsCommand, endpoints: &Endpoints) -> Result<()> {
     match command {
+        CardsCommand::List {
+            name,
+            status,
+            limit,
+            output,
+        } => {
+            let filter = CardFilter {
+                name,
+                status: status.map(|status| match status {
+                    StatusArg::Draft => CardStatus::Draft,
+                    StatusArg::Active => CardStatus::Active,
+                    StatusArg::Updating => CardStatus::Updating,
+                    StatusArg::Archived => CardStatus::Archived,
+                }),
+            };
+            definitions::list(endpoints, &filter, limit as usize, output).await
+        }
+        CardsCommand::Show { id, output } => definitions::show(endpoints, &id, output).await,
+        CardsCommand::Create { file, output } => {
+            definitions::create(endpoints, file.as_deref(), output).await
+        }
+        CardsCommand::Edit { id, file, output } => {
+            definitions::edit(endpoints, &id, file.as_deref(), output).await
+        }
+        CardsCommand::Activate { id, output } => {
+            definitions::activate(endpoints, &id, output).await
+        }
+        CardsCommand::Discard { id, yes } => definitions::discard(endpoints, &id, yes).await,
+        CardsCommand::Delete { id, yes } => definitions::delete(endpoints, &id, yes).await,
         CardsCommand::Entries(CardEntriesCommand::Search {
             card,
             query,
@@ -134,9 +275,20 @@ async fn search_entries(
                 json_input(Some(path))?.context("the file holds no search request")?;
             (search, None)
         }
-        None => (search(query)?, Some(query.limit as usize)),
+        None => (search(query, None)?, Some(query.limit as usize)),
     };
     let client = auth::client(endpoints).await?;
+    // A segment is named in a predicate by its group as well, which only the segment tells.
+    let search = match (&query.segment, file) {
+        (Some(segment), None) => {
+            let group = client
+                .segment(card_id, segment)
+                .await?
+                .segment_definition_id;
+            self::search(query, Some(&group))?
+        }
+        _ => search,
+    };
     let mut found = client.search_card_entries(card_id, &search).await?;
     while let (Some(after), Some(wanted)) = (found.after.clone(), wanted) {
         if found.items.len() >= wanted {
@@ -173,8 +325,9 @@ fn page_size(left: usize) -> u32 {
     u32::try_from(left).map_or(PAGE, |left| left.min(PAGE))
 }
 
-/// The search request the flags stand for.
-fn search(query: &QueryArgs) -> Result<CardEntrySearch> {
+/// The search request the flags stand for. `segment_group` is the group the segment of
+/// `--segment` is in; without it the segment is left out of the request.
+fn search(query: &QueryArgs, segment_group: Option<&str>) -> Result<CardEntrySearch> {
     let given: Option<Value> = query
         .filter
         .as_deref()
@@ -196,9 +349,18 @@ fn search(query: &QueryArgs) -> Result<CardEntrySearch> {
         }
         (Some(_), _) => bail!("--state tells the state in one lifecycle: pass --lifecycle once"),
     };
-    let filter = match (given, in_state) {
-        (Some(given), Some(in_state)) => Some(json!({ "and": [given, in_state] })),
-        (given, in_state) => given.or(in_state),
+    let in_segment = query
+        .segment
+        .as_ref()
+        .zip(segment_group)
+        .map(|(id, group)| json!({ "segment": { "definitionId": group, "id": id } }));
+    let predicates: Vec<Value> = [given, in_state, in_segment]
+        .into_iter()
+        .flatten()
+        .collect();
+    let filter = match predicates.len() {
+        0 | 1 => predicates.into_iter().next(),
+        _ => Some(json!({ "and": predicates })),
     };
     Ok(CardEntrySearch {
         filter,
@@ -223,7 +385,7 @@ fn search(query: &QueryArgs) -> Result<CardEntrySearch> {
 }
 
 /// `price` and `price:asc` order smallest first, `price:desc` largest first.
-fn sorted_by(sort: &str) -> Result<CardEntrySort> {
+pub(super) fn sorted_by(sort: &str) -> Result<CardEntrySort> {
     let (property, direction) = match sort.rsplit_once(':') {
         None => (sort, SortDirection::Ascending),
         Some((property, "asc")) => (property, SortDirection::Ascending),
@@ -327,6 +489,7 @@ mod tests {
         QueryArgs {
             filter: None,
             properties: Vec::new(),
+            segment: None,
             language: None,
             sort: Vec::new(),
             lifecycle: Vec::new(),
@@ -347,7 +510,7 @@ mod tests {
             ..query()
         };
 
-        let search = serde_json::to_value(search(&query).unwrap()).unwrap();
+        let search = serde_json::to_value(search(&query, None).unwrap()).unwrap();
 
         assert_eq!(
             search,
@@ -364,13 +527,28 @@ mod tests {
     }
 
     #[test]
+    fn search_segment_is_named_with_its_group() {
+        let query = QueryArgs {
+            segment: Some("summer".to_owned()),
+            ..query()
+        };
+
+        let search = serde_json::to_value(search(&query, Some("products")).unwrap()).unwrap();
+
+        assert_eq!(
+            search["where"],
+            json!({ "segment": { "definitionId": "products", "id": "summer" } })
+        );
+    }
+
+    #[test]
     fn search_state_with_two_lifecycles_is_rejected() {
         let query = QueryArgs {
             lifecycle: vec!["l1".to_owned(), "l2".to_owned()],
             state: Some(StateArg::Complete),
             ..query()
         };
-        assert!(search(&query).is_err());
+        assert!(search(&query, None).is_err());
     }
 
     #[test]
@@ -379,7 +557,7 @@ mod tests {
             filter: Some("price gt 100".to_owned()),
             ..query()
         };
-        let error = format!("{:#}", search(&query).unwrap_err());
+        let error = format!("{:#}", search(&query, None).unwrap_err());
         assert!(error.contains("--where"), "{error}");
     }
 

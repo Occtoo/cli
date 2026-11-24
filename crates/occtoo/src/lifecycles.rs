@@ -2,6 +2,7 @@ use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::client::if_match;
 use crate::{Client, Error};
 
 /// The steps and rules that tell how far an entry of a card has come.
@@ -158,11 +159,6 @@ struct PendingChanges<'a> {
 #[serde(rename_all = "camelCase")]
 struct Activation<'a> {
     request_id: &'a str,
-}
-
-/// The `If-Match` header value for the `etag` of a lifecycle: a strong entity tag.
-fn if_match(etag: u32) -> String {
-    format!("\"{etag}\"")
 }
 
 /// How far an entry has come in a lifecycle.
@@ -441,15 +437,5 @@ impl Client {
     ) -> Result<LifecycleInitialization, Error> {
         self.json(self.request(Method::GET, &["v1", "lifecycles", id, "initialization"]))
             .await
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn if_match_etag_is_a_quoted_strong_entity_tag() {
-        assert_eq!(if_match(7), "\"7\"");
     }
 }

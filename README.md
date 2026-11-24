@@ -65,8 +65,25 @@ Properties and folders of an existing source:
 
 ```bash
 echo '{"type": "Decimal"}' | occtoo sources properties set products price   # creates or changes
-occtoo sources properties delete products price     # asks first; --yes in a script
-occtoo sources folders media                        # every folder, by path
+occtoo sources properties set products --file properties.json   # several at once, all or none
+occtoo sources properties delete products price oldPrice        # asks first; --yes in a script
+```
+
+Folders are named by their path from the top of the source:
+
+```bash
+occtoo sources folders list media                   # every folder, by path
+occtoo sources folders create media "campaigns/Spring 2026" --parents
+occtoo sources folders rename media campaigns/Spring2026 "Spring and summer 2026"
+occtoo sources folders move media campaigns/Spring2026 archive     # `/` is the top of the source
+occtoo sources folders delete media archive         # with the folders in it and their entries
+```
+
+Emptying a source keeps the source; deleting it does not:
+
+```bash
+occtoo sources purge products --wait                # removes every entry, keeps properties and folders
+occtoo sources delete products                      # refused while a card definition uses it
 ```
 
 Entries come from a CSV, Excel or Avro file. The file is sent as it is read, so its size does not
@@ -177,14 +194,56 @@ occtoo lifecycles assessment <ID> sku-1            # the saved result; nothing i
 
 ## Cards
 
+A card definition says which properties of which sources make up the entries of a card. Property
+changes are saved first and put to use later, as with lifecycles:
+
+```bash
+occtoo cards list --status active
+occtoo cards show product                          # properties in use, and what is pending
+occtoo cards create                                # prompts: pick a source and its properties
+occtoo cards create --file card.json               # saves a draft
+occtoo cards edit product --file changes.json      # saves pending property changes
+occtoo cards activate product                      # waits until the entries are rebuilt
+occtoo cards discard product                       # throws the pending changes away
+occtoo cards delete product                        # for good; asks first, --yes in a script
+```
+
+`pendingChanges` in the JSON of `edit` replaces everything that is pending, so send the whole set.
+`occtoo cards edit --help` shows the JSON.
+
 Search the entries of a card. Flags cover the common questions; `--file` takes the whole request
 as the API takes it. `occtoo cards entries search --help` shows the predicate syntax.
 
 ```bash
 occtoo cards entries search products --properties name,price --sort price:desc
 occtoo cards entries search products --lifecycle <ID> --state incomplete --count   # what is not ready
+occtoo cards entries search products --segment summer --properties name            # what a segment holds
 occtoo cards entries search products --facet brand --limit 1                       # which brands, how many each
 occtoo cards entries search products --where '{"hasValue": {"property": "image"}}' --output json
+```
+
+## Segments
+
+A segment is a named selection of the entries of a card, by a search predicate or by listed ids.
+
+```bash
+occtoo segments list products --status active
+occtoo segments show products summer               # with the predicate it selects by
+occtoo segments create products --file segment.json
+occtoo segments edit products summer               # prompts, or JSON through --file or stdin
+occtoo segments delete products summer             # asks first; --yes in a script
+```
+
+A segment takes only a part of the predicate language; `occtoo segments create --help` lists it.
+
+## Destinations
+
+Search what one endpoint of a destination publishes. A destination has versions and a version has
+endpoints; the API cannot list them, so all three are arguments.
+
+```bash
+occtoo destinations entries search webshop 1 products --sort name --limit 5
+occtoo destinations entries search webshop 1 products --output json | jq '.items[].content'
 ```
 
 ## Media
@@ -203,8 +262,8 @@ occtoo media delete productImages hero          # asks first; --yes in a script
 ```
 
 Uploading again is safe: a file whose name and size match what is stored is skipped, a changed one
-replaces what is there, and a run that failed halfway continues. The API cannot create folders
-yet, so the folders must exist in the source; `--flatten` puts every file into one folder instead.
+replaces what is there, and a run that failed halfway continues. Folders the source does not have
+are created; `--flatten` puts every file into one folder instead.
 
 Files get their properties, and optionally their entry keys, from a metadata file: CSV or Excel,
 with a row per file. `media manifest` writes one to fill, by hand, in a spreadsheet or by a script:
