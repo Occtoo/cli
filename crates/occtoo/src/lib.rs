@@ -11,11 +11,13 @@ mod assets;
 mod auth;
 mod cards;
 mod client;
+mod destinations;
 mod error;
 mod events;
 mod lifecycles;
 mod managed_tags;
 mod media;
+mod segments;
 mod sources;
 
 pub use applications::{
@@ -27,9 +29,12 @@ pub use assets::{
 };
 pub use auth::{AUTH_URL, Authority, Credential, DeviceCode, Session};
 pub use cards::{
-    CardEntries, CardEntry, CardEntrySearch, CardEntrySort, Facet, FacetValue, SortDirection,
+    CardDefinition, CardDefinitionChanges, CardEntries, CardEntry, CardEntrySearch, CardEntrySort,
+    CardFilter, CardProperty, CardPropertyChanges, CardStatus, CardSummary, Facet, FacetValue,
+    NewCardDefinition, SortDirection,
 };
 pub use client::{API_URL, Client, http_client};
+pub use destinations::{DestinationEntries, DestinationEntry, DestinationEntrySearch};
 pub use error::Error;
 pub use events::{
     Acknowledged, Event, EventBatch, EventPage, EventPosition, EventStream, EventType,
@@ -48,8 +53,11 @@ pub use media::{
     Conversion, ConversionMode, ConversionParameters, ConversionPreset, ConversionPresetSettings,
     ConvertedImage, ImageConversion, ImageFormat, NewConversionPreset,
 };
+pub use segments::{
+    NewSegment, Segment, SegmentChanges, SegmentFilter, SegmentStatus, SegmentType,
+};
 pub use sources::{
-    EntryValue, IngestReceipt, NewSource, PropertyDefinition, PropertyType, Source, SourceChanges,
-    SourceEntry, SourceFilter, SourceFolder, SourceProperty, SourceStatus, SourceType, StoredEntry,
-    StoredValue,
+    EntryValue, IngestReceipt, NamedProperty, NewFolder, NewSource, PropertyDefinition,
+    PropertyType, Source, SourceChanges, SourceEntry, SourceFilter, SourceFolder, SourceProperty,
+    SourceStatus, SourceType, StoredEntry, StoredValue,
 };

@@ -434,6 +434,32 @@ pub fn folder<'a>(folders: &'a [SourceFolder], names: &[String]) -> Option<&'a S
     })
 }
 
+/// How far `names` leads from the root of the source: the folder that is reached, and the
+/// names after it that have no folder yet.
+pub fn reach<'a, 'b>(
+    folders: &'a [SourceFolder],
+    names: &'b [String],
+) -> Option<(&'a SourceFolder, &'b [String])> {
+    (0..=names.len())
+        .rev()
+        .find_map(|found| Some((folder(folders, names.get(..found)?)?, names.get(found..)?)))
+}
+
+/// The folder names in a path: `campaigns/spring` and `/campaigns/spring/` both name two.
+pub fn path_names(path: &str) -> Vec<String> {
+    path.split('/')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A folder name as it appears in paths: its letters and digits. `None` when it has none.
+pub fn safe_name(name: &str) -> Option<String> {
+    let safe: String = name.chars().filter(char::is_ascii_alphanumeric).collect();
+    (!safe.is_empty()).then_some(safe)
+}
+
 /// The names that lead from the root of the source down to `folder`.
 pub fn names(folders: &[SourceFolder], folder: &SourceFolder) -> Vec<String> {
     let parent = folder

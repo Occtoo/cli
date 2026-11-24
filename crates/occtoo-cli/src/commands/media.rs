@@ -28,7 +28,8 @@ pub enum MediaCommand {
     /// Upload files or whole folders into a media source
     #[command(
         after_help = "A folder is uploaded with everything in it: `photos/shoes/front.jpg` goes into the \
-        folder photos/shoes below the destination. Hidden files are left out.\n\n\
+        folder photos/shoes below the destination, which is created when the source does not have \
+        it. Hidden files are left out.\n\n\
         The entry key of a file is its name without the extension, so `sku-123.jpg` becomes the entry \
         `sku-123`. Characters other than letters, digits, `_` and `-` become `-`.\n\n\
         Uploading again is safe: a file whose name and size match what is stored is skipped, a changed \

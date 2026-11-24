@@ -12,6 +12,7 @@ use serde::Serialize;
 use super::{KEY_BATCH, PICK_LIMIT, PICK_ROWS};
 use crate::Endpoints;
 use crate::commands::auth;
+use crate::commands::sources::folders::create_path;
 use crate::import::Column;
 use crate::input::can_prompt;
 use crate::output::{Output, print_json, table, value_text};
@@ -219,7 +220,7 @@ pub(super) async fn upload_all(
     let (force, dry_run, output) = (job.force, job.dry_run, job.output);
     let client = auth::client(endpoints).await?;
     let (source_id, base, folders) = destination(&client, job.to).await?;
-    let targets = targets(&uploads, &base, &folders, &source_id)?;
+    let missing = missing_folders(&uploads, &base, &folders);
     let plain = job.columns.is_empty() && job.set.is_empty();
     let values: BTreeMap<String, Vec<EntryValue>> = match plain {
         true => BTreeMap::new(),
@@ -245,8 +246,21 @@ pub(super) async fn upload_all(
         })
         .collect();
     if dry_run {
+        if !missing.is_empty() {
+            let paths: Vec<String> = missing.iter().map(|names| names.join("/")).collect();
+            eprintln!("Would create the folders: {}", paths.join(", "));
+        }
         return print_plan(&planned, &base, &values, output);
     }
+    let mut folders = folders;
+    for names in &missing {
+        let created = create_path(&client, &source_id, &folders, names, None)
+            .await
+            .context("pass --flatten to put every file into one folder instead")?;
+        eprintln!("Created folder {}", names.join("/"));
+        folders.extend(created);
+    }
+    let targets = targets(&uploads, &base, &folders);
     // A file that is already stored is not sent again, so its values go in on their own.
     let updates: Vec<SourceEntry> = planned
         .iter()
@@ -326,40 +340,38 @@ pub(super) async fn upload_all(
     Ok(())
 }
 
+/// The folders the uploads go into that the source does not have yet, as the names that lead
+/// to each, an upper folder before the ones in it.
+fn missing_folders(
+    uploads: &[Upload],
+    base: &[String],
+    folders: &[SourceFolder],
+) -> Vec<Vec<String>> {
+    uploads
+        .iter()
+        .map(|upload| [base, &upload.file.folders[..]].concat())
+        .filter(|names| upload::folder(folders, names).is_none())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
 /// The id of the folder every upload goes into, by entry key. `None` is the root of the source.
-/// Fails with every folder that is missing, because the API has no way to create one.
 fn targets(
     uploads: &[Upload],
     base: &[String],
     folders: &[SourceFolder],
-    source_id: &str,
-) -> Result<BTreeMap<String, Option<String>>> {
-    let path = |upload: &Upload| [base, &upload.file.folders[..]].concat();
-    let missing: Vec<String> = uploads
-        .iter()
-        .map(path)
-        .filter(|names| !names.is_empty() && upload::folder(folders, names).is_none())
-        .map(|names| names.join("/"))
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    if !missing.is_empty() {
-        bail!(
-            "source `{source_id}` has no folder {}. The API cannot create folders yet: create them \
-             in Occtoo Studio, or pass --flatten to put every file into one folder",
-            missing.join(", ")
-        );
-    }
-    Ok(uploads
+) -> BTreeMap<String, Option<String>> {
+    uploads
         .iter()
         .map(|upload| {
-            let names = path(upload);
+            let names = [base, &upload.file.folders[..]].concat();
             let folder = upload::folder(folders, &names)
                 .filter(|folder| folder.parent_id.is_some())
                 .map(|folder| folder.id.clone());
             (upload.key.clone(), folder)
         })
-        .collect())
+        .collect()
 }
 
 /// The uploads by the folder they go into, because a request registers assets for one folder.

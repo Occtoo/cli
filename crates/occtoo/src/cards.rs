@@ -2,9 +2,195 @@ use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use std::collections::BTreeMap;
+
+use crate::client::if_match;
 use crate::lifecycles::EntryReadiness;
-use crate::sources::StoredValue;
+use crate::sources::{PropertyType, StoredValue};
 use crate::{Client, Error};
+
+/// Where a card definition stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CardStatus {
+    /// Saved, never activated: the card has no entries yet.
+    Draft,
+    /// In use.
+    Active,
+    /// Activated, and its entries are being rebuilt.
+    Updating,
+    /// Taken out of use. Its id stays taken.
+    Archived,
+    /// Being taken out of use.
+    Archiving,
+    /// A status this version of the library does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A card definition as lists return it: without its properties.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CardSummary {
+    /// Identifier, unique in the organization.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Free-text description.
+    pub description: Option<String>,
+    /// Labels to find the card definition by.
+    pub tags: Vec<String>,
+    /// Where it stands.
+    pub status: CardStatus,
+    /// Version of the card definition. Changing, activating or deleting it takes the value
+    /// from the latest read, and fails with status 412 when the card definition changed since.
+    pub etag: u32,
+    /// When it was created, as an RFC 3339 timestamp.
+    pub created_at: String,
+    /// When it was last changed, as an RFC 3339 timestamp.
+    pub updated_at: String,
+}
+
+/// A card definition: which properties of which sources make up the entries of a card.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CardDefinition {
+    /// Identifier, unique in the organization.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Free-text description.
+    pub description: Option<String>,
+    /// Labels to find the card definition by.
+    pub tags: Vec<String>,
+    /// Where it stands.
+    pub status: CardStatus,
+    /// Version of the card definition, see [`CardSummary::etag`].
+    pub etag: u32,
+    /// Which property shows as the name, description and image of an entry, by those words.
+    pub display_options: BTreeMap<String, String>,
+    /// How the properties are grouped for display, as JSON documents.
+    pub property_groups: Vec<Value>,
+    /// The properties in use. Empty until the first activation is done.
+    pub properties: Vec<CardProperty>,
+    /// Saved property changes that are not activated yet. `None` when there are none.
+    pub pending_changes: Option<CardPropertyChanges>,
+    /// When it was created, as an RFC 3339 timestamp.
+    pub created_at: String,
+    /// When it was last changed, as an RFC 3339 timestamp.
+    pub updated_at: String,
+}
+
+/// A property of a card: a value its entries take from a property of a source.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CardProperty {
+    /// Identifier: a lowercase letter, then letters and digits. Cannot be changed later.
+    pub id: String,
+    /// The source the value comes from.
+    pub source_id: String,
+    /// The property of that source the value comes from.
+    pub source_property_id: String,
+    /// Data type, the same as that of the source property. Cannot change once in use.
+    #[serde(rename = "type")]
+    pub kind: PropertyType,
+    /// Display name by language code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<BTreeMap<String, String>>,
+    /// Description by language code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<BTreeMap<String, String>>,
+    /// Display settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<BTreeMap<String, String>>,
+    /// Separator between the items of a list value. Required for the list types.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delimiter: Option<String>,
+    /// Position among the properties of the card. 0 keeps the position of a property in use.
+    #[serde(default)]
+    pub order: f64,
+    /// Whether the property is left out where entries are shown.
+    #[serde(default)]
+    pub is_hidden: bool,
+    /// Whether its value can be changed on the card.
+    #[serde(default)]
+    pub is_editable: bool,
+    /// The managed tag whose values fill the property, as a JSON document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_tag_list: Option<Value>,
+}
+
+/// Property changes of a card definition that wait for activation.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardPropertyChanges {
+    /// Properties to add or change: one that is not in use yet is added.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub set: Vec<CardProperty>,
+    /// Ids of properties in use to remove.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remove: Vec<String>,
+}
+
+/// A card definition to create. It starts as a draft.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NewCardDefinition {
+    /// Identifier: a lowercase letter, then letters and digits. Cannot be changed later.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Free-text description.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Labels to find the card definition by.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// Which property shows as the name, description and image of an entry, by those words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_options: Option<BTreeMap<String, String>>,
+    /// How the properties are grouped for display, as JSON documents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub property_groups: Option<Vec<Value>>,
+    /// The first properties. They wait as pending changes until the first activation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub properties: Vec<CardProperty>,
+}
+
+/// Changes to a card definition. A field left as `None` stays as it is.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CardDefinitionChanges {
+    /// New display name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// New description. An empty string clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// New labels, replacing the current ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
+    /// Which property shows as the name, description and image of an entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_options: Option<BTreeMap<String, String>>,
+    /// How the properties are grouped for display, as JSON documents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub property_groups: Option<Vec<Value>>,
+    /// Replaces every pending property change. Changes without anything in them discard what
+    /// is pending.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_changes: Option<CardPropertyChanges>,
+}
+
+/// Which card definitions to list. An empty filter lists all of them.
+#[derive(Debug, Default, Serialize)]
+pub struct CardFilter {
+    /// Keep card definitions whose name contains this text, ignoring case.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Keep card definitions with this status.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<CardStatus>,
+}
 
 /// What to look for among the entries of a card. An empty search returns the first entries
 /// without their values.
@@ -121,6 +307,77 @@ pub struct FacetValue {
 }
 
 impl Client {
+    /// Lists the card definitions that match `filter`, at most `max` of them.
+    pub async fn list_card_definitions(
+        &self,
+        filter: &CardFilter,
+        max: usize,
+    ) -> Result<Vec<CardSummary>, Error> {
+        self.pages(&["v1", "card-definitions"], filter, max).await
+    }
+
+    /// Reads one card definition, with its properties and pending changes.
+    pub async fn card_definition(&self, id: &str) -> Result<CardDefinition, Error> {
+        self.json(self.request(Method::GET, &["v1", "card-definitions", id]))
+            .await
+    }
+
+    /// Creates a card definition as a draft. Its properties wait as pending changes until
+    /// [`Client::activate_card_definition`]. Fails with status 409 when the id is taken.
+    pub async fn create_card_definition(
+        &self,
+        card: &NewCardDefinition,
+    ) -> Result<CardDefinition, Error> {
+        self.json(
+            self.request(Method::POST, &["v1", "card-definitions"])
+                .json(card),
+        )
+        .await
+    }
+
+    /// Changes a card definition. `etag` is the [`CardDefinition::etag`] of the latest read;
+    /// fails with status 412 when the card definition changed since.
+    pub async fn update_card_definition(
+        &self,
+        id: &str,
+        etag: u32,
+        changes: &CardDefinitionChanges,
+    ) -> Result<CardDefinition, Error> {
+        self.json(
+            self.request(Method::PATCH, &["v1", "card-definitions", id])
+                .header("If-Match", if_match(etag))
+                .json(changes),
+        )
+        .await
+    }
+
+    /// Puts the pending property changes of a card definition to use. Its entries are rebuilt
+    /// in the background: the status is [`CardStatus::Updating`] until that is done. Fails with
+    /// status 400 when nothing is pending.
+    pub async fn activate_card_definition(
+        &self,
+        id: &str,
+        etag: u32,
+    ) -> Result<CardDefinition, Error> {
+        let segments = ["v1", "card-definitions", id, "activations"];
+        self.json(
+            self.request(Method::POST, &segments)
+                .header("If-Match", if_match(etag)),
+        )
+        .await
+    }
+
+    /// Deletes a card definition for good. Fails with status 409 while destination endpoints,
+    /// relations or segments use it.
+    pub async fn delete_card_definition(&self, id: &str, etag: u32) -> Result<(), Error> {
+        self.send(
+            self.request(Method::DELETE, &["v1", "card-definitions", id])
+                .header("If-Match", if_match(etag)),
+        )
+        .await
+        .map(|_| ())
+    }
+
     /// Searches the entries of a card and returns one page.
     pub async fn search_card_entries(
         &self,

@@ -172,6 +172,28 @@ pub struct PropertyDefinition {
     pub description: Option<String>,
 }
 
+/// A property to create or change together with others: its id and what it should look like.
+#[derive(Debug, Serialize)]
+pub struct NamedProperty {
+    /// Identifier of the property, unique in the source.
+    pub id: String,
+    /// What the property should look like.
+    #[serde(flatten)]
+    pub definition: PropertyDefinition,
+}
+
+/// A folder to create in a source.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewFolder {
+    /// The folder to create it in. The top folder of a source is the one without a parent.
+    pub parent_id: String,
+    /// Display name.
+    pub display_name: String,
+    /// The name as it appears in paths: letters and digits only.
+    pub safe_name: String,
+}
+
 /// Changes to a source. A field left as `None` stays as it is.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -254,6 +276,28 @@ struct StoredEntries {
 }
 
 #[derive(Serialize)]
+struct PropertyBatch<'a> {
+    properties: &'a [NamedProperty],
+}
+
+#[derive(Deserialize)]
+struct Properties {
+    items: Vec<SourceProperty>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FolderName<'a> {
+    display_name: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FolderParent<'a> {
+    parent_id: &'a str,
+}
+
+#[derive(Serialize)]
 struct Ingest<'a> {
     entries: &'a [SourceEntry],
 }
@@ -298,6 +342,106 @@ impl Client {
                 .json(changes),
         )
         .await
+    }
+
+    /// Deletes a source. Its entries are cleaned up in the background, and its id stays taken
+    /// until that is done. Fails with status 409 while a card definition uses the source.
+    pub async fn delete_source(&self, id: &str) -> Result<(), Error> {
+        self.send(self.request(Method::DELETE, &["v1", "sources", id]))
+            .await
+            .map(|_| ())
+    }
+
+    /// Removes every entry of a source in the background. The source, its properties and its
+    /// folders stay, and the source has the status [`SourceStatus::Purging`] until it is done.
+    /// Fails with status 409 while an earlier purge is running.
+    pub async fn purge_source(&self, id: &str) -> Result<Source, Error> {
+        self.json(self.request(Method::POST, &["v1", "sources", id, "purge"]))
+            .await
+    }
+
+    /// Creates or changes several properties of a source at once. One property that is not
+    /// valid refuses them all. Properties that are not named stay as they are.
+    pub async fn upsert_source_properties(
+        &self,
+        source_id: &str,
+        properties: &[NamedProperty],
+    ) -> Result<Vec<SourceProperty>, Error> {
+        let segments = ["v1", "sources", source_id, "properties"];
+        self.json::<Properties>(
+            self.request(Method::PATCH, &segments)
+                .json(&PropertyBatch { properties }),
+        )
+        .await
+        .map(|properties| properties.items)
+    }
+
+    /// Deletes several properties of a source, at least one. Their values are removed in the
+    /// background. Ids that do not exist are ignored.
+    pub async fn delete_source_properties(
+        &self,
+        source_id: &str,
+        property_ids: &[String],
+    ) -> Result<(), Error> {
+        let ids: Vec<(&str, &str)> = property_ids.iter().map(|id| ("id", id.as_str())).collect();
+        let segments = ["v1", "sources", source_id, "properties"];
+        self.send(self.request(Method::DELETE, &segments).query(&ids))
+            .await
+            .map(|_| ())
+    }
+
+    /// Creates a folder in a source. Fails with status 409 when its path is taken.
+    pub async fn create_source_folder(
+        &self,
+        source_id: &str,
+        folder: &NewFolder,
+    ) -> Result<SourceFolder, Error> {
+        let segments = ["v1", "sources", source_id, "folders"];
+        self.json(self.request(Method::POST, &segments).json(folder))
+            .await
+    }
+
+    /// Changes the display name of a folder. Its path stays as it is.
+    pub async fn rename_source_folder(
+        &self,
+        source_id: &str,
+        folder_id: &str,
+        display_name: &str,
+    ) -> Result<SourceFolder, Error> {
+        let segments = ["v1", "sources", source_id, "folders", folder_id];
+        self.json(
+            self.request(Method::PATCH, &segments)
+                .json(&FolderName { display_name }),
+        )
+        .await
+    }
+
+    /// Moves a folder, with everything in it, into another folder of the same source. The
+    /// entries in it get their new paths in the background.
+    pub async fn move_source_folder(
+        &self,
+        source_id: &str,
+        folder_id: &str,
+        parent_id: &str,
+    ) -> Result<SourceFolder, Error> {
+        let segments = ["v1", "sources", source_id, "folders", folder_id, "move"];
+        self.json(
+            self.request(Method::POST, &segments)
+                .json(&FolderParent { parent_id }),
+        )
+        .await
+    }
+
+    /// Deletes a folder with the folders in it and the entries they hold.
+    pub async fn delete_source_folder(
+        &self,
+        source_id: &str,
+        folder_id: &str,
+    ) -> Result<(), Error> {
+        let segments = ["v1", "sources", source_id, "folders", folder_id];
+        self.send(self.request(Method::DELETE, &segments))
+            .await
+            .map(|_| ())
     }
 
     /// Creates the property `property_id` of a source, or changes it when it exists.

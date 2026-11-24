@@ -222,7 +222,7 @@ const SOURCE_WITH_PROPERTIES: &str = r#"{
 }"#;
 
 #[test]
-fn sources_create_with_properties_creates_each_and_prints_them() {
+fn sources_create_with_properties_saves_them_together_and_prints_them() {
     let server = MockServer::start();
     let created = server.mock(|when, then| {
         when.method(POST)
@@ -230,17 +230,17 @@ fn sources_create_with_properties_creates_each_and_prints_them() {
             .json_body(json!({ "id": "products", "name": "Products" }));
         then.status(201).json_body(source("products", "Products"));
     });
-    let sku = server.mock(|when, then| {
-        when.method(PUT)
-            .path("/v1/sources/products/properties/sku")
-            .json_body(json!({ "displayName": "SKU", "type": "Text" }));
-        then.status(200).json_body(property("sku", "SKU", "Text"));
-    });
-    let tags = server.mock(|when, then| {
-        when.method(PUT)
-            .path("/v1/sources/products/properties/tags")
-            .json_body(json!({ "displayName": "tags", "type": "List", "delimiter": "," }));
-        then.status(200).json_body(property("tags", "tags", "List"));
+    let saved = server.mock(|when, then| {
+        when.method("PATCH")
+            .path("/v1/sources/products/properties")
+            .json_body(json!({ "properties": [
+                { "id": "sku", "displayName": "SKU", "type": "Text" },
+                { "id": "tags", "displayName": "tags", "type": "List", "delimiter": "," }
+            ]}));
+        then.status(200).json_body(json!({ "items": [
+            property("sku", "SKU", "Text"),
+            property("tags", "tags", "List")
+        ]}));
     });
 
     let output = occtoo(
@@ -251,27 +251,21 @@ fn sources_create_with_properties_creates_each_and_prints_them() {
 
     let printed = stdout_json(&output);
     created.assert();
-    sku.assert();
-    tags.assert();
+    saved.assert();
     assert_eq!(printed["id"], "products");
     assert_eq!(printed["properties"][0]["id"], "sku");
     assert_eq!(printed["properties"][1]["type"], "List");
 }
 
 #[test]
-fn sources_create_property_rejected_reports_what_exists() {
+fn sources_create_properties_rejected_says_the_source_exists_without_them() {
     let server = MockServer::start();
     server.mock(|when, then| {
         when.method(POST).path("/v1/sources");
         then.status(201).json_body(source("products", "Products"));
     });
     server.mock(|when, then| {
-        when.method(PUT).path("/v1/sources/products/properties/sku");
-        then.status(200).json_body(property("sku", "SKU", "Text"));
-    });
-    server.mock(|when, then| {
-        when.method(PUT)
-            .path("/v1/sources/products/properties/tags");
+        when.method("PATCH").path("/v1/sources/products/properties");
         then.status(400)
             .json_body(json!({ "title": "Bad request", "detail": "Delimiter is not allowed." }));
     });
@@ -280,8 +274,11 @@ fn sources_create_property_rejected_reports_what_exists() {
 
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("1 of 2 properties"), "{stderr}");
-    assert!(stderr.contains("`tags`") && stderr.contains("Delimiter is not allowed."));
+    assert!(
+        stderr.contains("now exists without its properties"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("Delimiter is not allowed."), "{stderr}");
 }
 
 #[test]
@@ -423,7 +420,7 @@ fn sources_folders_parent_lists_its_direct_children() {
 
     let output = occtoo(
         &server,
-        &["sources", "folders", "media", "--parent", "f0"],
+        &["sources", "folders", "list", "media", "--parent", "f0"],
         "",
     );
 
@@ -431,4 +428,296 @@ fn sources_folders_parent_lists_its_direct_children() {
     assert!(output.status.success(), "{stdout}");
     listed.assert();
     assert!(stdout.contains("/media/campaigns") && stdout.contains("Campaigns"));
+}
+
+fn folder(id: &str, parent: Option<&str>, name: &str, path: &str) -> Value {
+    json!({
+        "id": id,
+        "parentId": parent,
+        "displayName": name,
+        "safeName": name.replace(' ', ""),
+        "path": path,
+        "isSystem": parent.is_none(),
+        "createdAt": "2026-11-19T20:58:35.123Z",
+        "updatedAt": "2026-11-19T21:10:00.000Z"
+    })
+}
+
+fn folders(server: &MockServer, items: Value) {
+    server.mock(|when, then| {
+        when.method(GET).path("/v1/sources/media/folders");
+        then.status(200)
+            .json_body(json!({ "items": items, "after": null, "totalCount": null }));
+    });
+}
+
+#[test]
+fn sources_properties_set_without_a_property_saves_several_and_keeps_their_names() {
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.method(GET).path("/v1/sources/products/properties");
+        then.status(200).json_body(json!({
+            "items": [property("price", "Price", "Text")], "after": null, "totalCount": null
+        }));
+    });
+    let saved = server.mock(|when, then| {
+        when.method("PATCH")
+            .path("/v1/sources/products/properties")
+            .json_body(json!({ "properties": [
+                { "id": "price", "displayName": "Price", "type": "Decimal" },
+                { "id": "tags", "displayName": "tags", "type": "List", "delimiter": "|" }
+            ]}));
+        then.status(200).json_body(json!({ "items": [
+            property("price", "Price", "Decimal"),
+            property("tags", "tags", "List")
+        ]}));
+    });
+
+    let output = occtoo(
+        &server,
+        &[
+            "sources",
+            "properties",
+            "set",
+            "products",
+            "--output",
+            "json",
+        ],
+        r#"{"properties": [
+            {"id": "price", "type": "Decimal"},
+            {"id": "tags", "type": "List", "delimiter": "|"}
+        ]}"#,
+    );
+
+    let printed = stdout_json(&output);
+    saved.assert();
+    assert_eq!(printed[0]["type"], "Decimal");
+}
+
+#[test]
+fn sources_properties_delete_several_sends_one_request() {
+    let server = MockServer::start();
+    let deleted = server.mock(|when, then| {
+        when.method(DELETE)
+            .path("/v1/sources/products/properties")
+            .query_param("id", "old")
+            .query_param("id", "older");
+        then.status(204);
+    });
+
+    let output = occtoo(
+        &server,
+        &[
+            "sources",
+            "properties",
+            "delete",
+            "products",
+            "old",
+            "older",
+            "--yes",
+        ],
+        "",
+    );
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    deleted.assert();
+}
+
+#[test]
+fn sources_delete_needs_yes_without_a_terminal() {
+    let server = MockServer::start();
+    let deleted = server.mock(|when, then| {
+        when.method(DELETE).path("/v1/sources/products");
+        then.status(204);
+    });
+
+    let refused = occtoo(&server, &["sources", "delete", "products"], "");
+    assert!(!refused.status.success());
+    deleted.assert_calls(0);
+
+    let done = occtoo(&server, &["sources", "delete", "products", "--yes"], "");
+    assert!(done.status.success());
+    deleted.assert_calls(1);
+}
+
+#[test]
+fn sources_purge_wait_returns_the_source_once_it_is_no_longer_purging() {
+    let server = MockServer::start();
+    let started = server.mock(|when, then| {
+        when.method(POST).path("/v1/sources/products/purge");
+        then.status(202).json_body(json!({
+            "id": "products",
+            "name": "Products",
+            "description": null,
+            "status": "Purging",
+            "type": "Generic",
+            "createdAt": "2026-11-19T20:58:35.123Z",
+            "updatedAt": "2026-11-19T21:10:00.000Z"
+        }));
+    });
+    let read = server.mock(|when, then| {
+        when.method(GET).path("/v1/sources/products");
+        then.status(200).json_body(source("products", "Products"));
+    });
+
+    let output = occtoo(
+        &server,
+        &[
+            "sources", "purge", "products", "--yes", "--wait", "--output", "json",
+        ],
+        "",
+    );
+
+    let printed = stdout_json(&output);
+    started.assert();
+    read.assert();
+    assert_eq!(printed["status"], "Active");
+}
+
+#[test]
+fn sources_folders_create_parents_creates_every_folder_that_is_missing() {
+    let server = MockServer::start();
+    folders(&server, json!([folder("root", None, "Media", "")]));
+    let campaigns = server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/sources/media/folders")
+            .json_body(json!({
+                "parentId": "root", "displayName": "campaigns", "safeName": "campaigns"
+            }));
+        then.status(201)
+            .json_body(folder("f1", Some("root"), "campaigns", "campaigns"));
+    });
+    let spring = server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/sources/media/folders")
+            .json_body(json!({
+                "parentId": "f1", "displayName": "Spring 2026", "safeName": "Spring2026"
+            }));
+        then.status(201).json_body(folder(
+            "f2",
+            Some("f1"),
+            "Spring 2026",
+            "campaigns/Spring2026",
+        ));
+    });
+    let arguments = [
+        "sources",
+        "folders",
+        "create",
+        "media",
+        "campaigns/Spring 2026",
+    ];
+
+    let alone = occtoo(&server, &arguments, "");
+    assert!(!alone.status.success());
+    assert!(String::from_utf8_lossy(&alone.stderr).contains("--parents"));
+    campaigns.assert_calls(0);
+
+    let output = occtoo(
+        &server,
+        &[&arguments[..], &["--parents", "--output", "json"]].concat(),
+        "",
+    );
+
+    let created = stdout_json(&output);
+    campaigns.assert();
+    spring.assert();
+    assert_eq!(created[1]["path"], "campaigns/Spring2026");
+}
+
+#[test]
+fn sources_folders_move_finds_both_folders_by_path() {
+    let server = MockServer::start();
+    folders(
+        &server,
+        json!([
+            folder("root", None, "Media", ""),
+            folder("f1", Some("root"), "Campaigns", "campaigns"),
+            folder("f2", Some("f1"), "Spring", "campaigns/spring"),
+            folder("f3", Some("root"), "Archive", "archive")
+        ]),
+    );
+    let moved = server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/sources/media/folders/f2/move")
+            .json_body(json!({ "parentId": "f3" }));
+        then.status(200)
+            .json_body(folder("f2", Some("f3"), "Spring", "archive/spring"));
+    });
+    let to_top = server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/sources/media/folders/f2/move")
+            .json_body(json!({ "parentId": "root" }));
+        then.status(200)
+            .json_body(folder("f2", Some("root"), "Spring", "spring"));
+    });
+    let arguments = ["sources", "folders", "move", "media", "campaigns/spring"];
+
+    let into = occtoo(&server, &[&arguments[..], &["archive"]].concat(), "");
+    let top = occtoo(&server, &[&arguments[..], &["/"]].concat(), "");
+    let missing = occtoo(&server, &[&arguments[..], &["nowhere"]].concat(), "");
+
+    assert!(
+        into.status.success(),
+        "{}",
+        String::from_utf8_lossy(&into.stderr)
+    );
+    assert!(
+        top.status.success(),
+        "{}",
+        String::from_utf8_lossy(&top.stderr)
+    );
+    moved.assert();
+    to_top.assert();
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("has no folder `nowhere`"));
+}
+
+#[test]
+fn sources_folders_delete_refuses_the_top_folder_and_needs_yes() {
+    let server = MockServer::start();
+    folders(
+        &server,
+        json!([
+            folder("root", None, "Media", ""),
+            folder("f1", Some("root"), "Campaigns", "campaigns")
+        ]),
+    );
+    let deleted = server.mock(|when, then| {
+        when.method(DELETE).path("/v1/sources/media/folders/f1");
+        then.status(204);
+    });
+
+    let top = occtoo(
+        &server,
+        &["sources", "folders", "delete", "media", "/", "--yes"],
+        "",
+    );
+    let unconfirmed = occtoo(
+        &server,
+        &["sources", "folders", "delete", "media", "campaigns"],
+        "",
+    );
+    assert!(String::from_utf8_lossy(&top.stderr).contains("top folder"));
+    assert!(!unconfirmed.status.success());
+    deleted.assert_calls(0);
+
+    let done = occtoo(
+        &server,
+        &[
+            "sources",
+            "folders",
+            "delete",
+            "media",
+            "campaigns",
+            "--yes",
+        ],
+        "",
+    );
+    assert!(done.status.success());
+    deleted.assert_calls(1);
 }
