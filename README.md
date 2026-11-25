@@ -335,10 +335,13 @@ run, so seeding again overwrites instead of duplicating.
 occtoo demo list                                    # profiles, their sources and properties
 occtoo demo seed                                    # pick a profile, choose entries per source
 echo '{"entries": {"demoProducts": 50}}' | occtoo demo seed ecommerce
+occtoo demo cleanup                                 # delete the demo sources and their entries
+occtoo demo cleanup ecommerce --yes                 # one profile, without asking
 ```
 
-`seed` refuses to write to a source with one of those ids that it did not create itself. There is
-no cleanup command yet: the API cannot purge the entries of a source.
+`seed` and `cleanup` touch only what `seed` created: a source with one of those ids that holds
+something else is left alone. `cleanup` removes the entries of a source, waits until they are
+gone and then deletes the source; the API refuses to delete a source that a card definition uses.
 
 ## Shell completion
 
