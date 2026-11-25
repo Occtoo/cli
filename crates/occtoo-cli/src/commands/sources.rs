@@ -741,7 +741,7 @@ async fn purge(
 }
 
 /// Waits until a source is no longer being purged.
-async fn purged(client: &Client, id: &str) -> Result<Source> {
+pub(super) async fn purged(client: &Client, id: &str) -> Result<Source> {
     loop {
         let source = client.source(id).await?;
         if source.status != SourceStatus::Purging {

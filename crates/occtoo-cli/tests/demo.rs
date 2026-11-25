@@ -144,3 +144,107 @@ fn demo_seed_existing_source_of_the_user_is_left_untouched() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("was not created by"));
     written.assert_calls(0);
 }
+
+#[test]
+fn demo_cleanup_purges_and_deletes_only_what_seed_created() {
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.method(GET).path("/v1/sources/demoProducts");
+        then.status(200).json_body(source(
+            "demoProducts",
+            "Demo data from the Occtoo CLI: profile ecommerce, 5 entries",
+        ));
+    });
+    server.mock(|when, then| {
+        when.method(GET).path("/v1/sources/demoVariants");
+        then.status(200)
+            .json_body(source("demoVariants", "Our own variants"));
+    });
+    server.mock(|when, then| {
+        when.method(GET)
+            .path_matches(r"^/v1/sources/demo(Prices|Stock)$");
+        then.status(404).json_body(json!({ "title": "Not Found" }));
+    });
+    let purged = server.mock(|when, then| {
+        when.method(POST).path("/v1/sources/demoProducts/purge");
+        then.status(202).json_body(source("demoProducts", ""));
+    });
+    let deleted = server.mock(|when, then| {
+        when.method(DELETE).path("/v1/sources/demoProducts");
+        then.status(204);
+    });
+    let other = server.mock(|when, then| {
+        when.path_prefix("/v1/sources/demoVariants/");
+        then.status(500);
+    });
+    let other_deleted = server.mock(|when, then| {
+        when.method(DELETE).path("/v1/sources/demoVariants");
+        then.status(500);
+    });
+
+    let refused = occtoo(&server, &["demo", "cleanup", "ecommerce"], "");
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("--yes"));
+    purged.assert_calls(0);
+    deleted.assert_calls(0);
+
+    let output = occtoo(
+        &server,
+        &["demo", "cleanup", "ecommerce", "--yes", "--output", "json"],
+        "",
+    );
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    purged.assert_calls(1);
+    deleted.assert_calls(1);
+    other.assert_calls(0);
+    other_deleted.assert_calls(0);
+    assert!(
+        stderr.contains("`demoVariants` was not created by"),
+        "{stderr}"
+    );
+    let cleaned: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        cleaned,
+        json!([
+            { "sourceId": "demoProducts", "status": "deleted" },
+            { "sourceId": "demoVariants", "status": "left alone" }
+        ])
+    );
+}
+
+#[test]
+fn demo_cleanup_source_in_use_is_reported_and_fails() {
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.method(GET).path("/v1/sources/demoCampaigns");
+        then.status(200).json_body(source(
+            "demoCampaigns",
+            "Demo data from the Occtoo CLI: profile marketing, 20 entries",
+        ));
+    });
+    server.mock(|when, then| {
+        when.method(GET)
+            .path_matches(r"^/v1/sources/demo(Customers|Orders)$");
+        then.status(404).json_body(json!({ "title": "Not Found" }));
+    });
+    server.mock(|when, then| {
+        when.method(POST).path("/v1/sources/demoCampaigns/purge");
+        then.status(202).json_body(source("demoCampaigns", ""));
+    });
+    server.mock(|when, then| {
+        when.method(DELETE).path("/v1/sources/demoCampaigns");
+        then.status(409).json_body(
+            json!({ "title": "Conflict", "detail": "A card definition uses the source." }),
+        );
+    });
+
+    let output = occtoo(&server, &["demo", "cleanup", "marketing", "--yes"], "");
+
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("A card definition uses the source."));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("1 demo source(s) could not be deleted")
+    );
+}

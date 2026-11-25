@@ -4,12 +4,15 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
-use occtoo::{Client, NewSource, PropertyDefinition, Source, SourceChanges, SourceEntry};
+use occtoo::{
+    Client, NewSource, PropertyDefinition, Source, SourceChanges, SourceEntry, SourceStatus,
+};
 use serde::{Deserialize, Serialize};
 
 use super::auth;
+use super::sources::purged;
 use crate::Endpoints;
-use crate::input::json_input;
+use crate::input::{confirmed, json_input};
 use crate::output::{Output, print_json, table};
 use crate::profiles::{self, Counts, PROFILES, Profile, SourceSpec};
 
@@ -49,6 +52,24 @@ pub enum DemoCommand {
         #[arg(long, short, value_enum)]
         output: Option<Output>,
     },
+    /// Remove the demo data: delete the sources `seed` created, with their entries
+    ///
+    /// Only sources that `occtoo demo seed` created are touched: a source with one of the demo
+    /// ids that holds something else is left alone. Refused for a source that a card definition
+    /// uses.
+    #[command(after_help = "Examples:\n  \
+        occtoo demo cleanup                 (every profile)\n  \
+        occtoo demo cleanup ecommerce --yes")]
+    Cleanup {
+        /// Profile id, see `occtoo demo list`. Left out, the sources of every profile
+        profile: Option<String>,
+        /// Delete without asking
+        #[arg(long, short)]
+        yes: bool,
+        /// Output format
+        #[arg(long, short, value_enum)]
+        output: Option<Output>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -56,6 +77,16 @@ pub enum DemoCommand {
 struct SeedInput {
     #[serde(default)]
     entries: BTreeMap<String, usize>,
+}
+
+/// What `cleanup` did with one source.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Cleaned {
+    source_id: &'static str,
+    status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -73,6 +104,11 @@ pub async fn run(command: DemoCommand, endpoints: &Endpoints) -> Result<()> {
             file,
             output,
         } => seed(endpoints, profile, file.as_deref(), output).await,
+        DemoCommand::Cleanup {
+            profile,
+            yes,
+            output,
+        } => cleanup(endpoints, profile.as_deref(), yes, output).await,
     }
 }
 
@@ -155,6 +191,107 @@ async fn seed(
             Ok(())
         }
     }
+}
+
+async fn cleanup(
+    endpoints: &Endpoints,
+    profile_id: Option<&str>,
+    yes: bool,
+    output: Option<Output>,
+) -> Result<()> {
+    let specs: Vec<&'static SourceSpec> = match profile_id {
+        Some(id) => known(id)?.sources.iter().collect(),
+        None => PROFILES
+            .iter()
+            .flat_map(|profile| profile.sources)
+            .collect(),
+    };
+    let client = auth::client(endpoints).await?;
+    let mut found: Vec<(&SourceSpec, Source)> = Vec::new();
+    for spec in specs {
+        if let Some(source) = existing(&client, spec.id).await? {
+            found.push((spec, source));
+        }
+    }
+    let (demo, other): (Vec<_>, Vec<_>) = found
+        .into_iter()
+        .partition(|(_, source)| seeded_entries(source).is_some());
+    for (spec, _) in &other {
+        eprintln!(
+            "Source `{}` was not created by `occtoo demo seed` and is left alone.",
+            spec.id
+        );
+    }
+    let ids: Vec<&str> = demo.iter().map(|(spec, _)| spec.id).collect();
+    let question = format!(
+        "Delete the demo sources {} with their entries?",
+        ids.join(", ")
+    );
+    match ids.is_empty() {
+        true => eprintln!("There is no demo data to remove."),
+        false if !confirmed(&question, yes)? => {
+            eprintln!("Nothing deleted");
+            return Ok(());
+        }
+        false => {}
+    }
+    let mut cleaned: Vec<Cleaned> = Vec::with_capacity(demo.len() + other.len());
+    for (spec, source) in &demo {
+        let spinner = cliclack::spinner();
+        spinner.start(format!("{}: removing entries", spec.id));
+        let removed = remove(&client, source).await;
+        match &removed {
+            Ok(()) => spinner.stop(format!("{}: deleted", spec.id)),
+            Err(_) => spinner.error(format!("{}: failed", spec.id)),
+        }
+        cleaned.push(Cleaned {
+            source_id: spec.id,
+            status: match removed {
+                Ok(()) => "deleted",
+                Err(_) => "failed",
+            },
+            error: removed.err().map(|error| format!("{error:#}")),
+        });
+    }
+    cleaned.extend(other.iter().map(|(spec, _)| Cleaned {
+        source_id: spec.id,
+        status: "left alone",
+        error: None,
+    }));
+    match output {
+        Some(Output::Json) => print_json(&cleaned)?,
+        _ if cleaned.is_empty() => {}
+        _ => {
+            let mut table = table(&["Source", "Status"]);
+            table.add_rows(cleaned.iter().map(|source| {
+                let status = match &source.error {
+                    Some(error) => format!("{}: {error}", source.status),
+                    None => source.status.to_owned(),
+                };
+                vec![source.source_id.to_owned(), status]
+            }));
+            println!("{table}");
+        }
+    }
+    let failed = cleaned
+        .iter()
+        .filter(|source| source.error.is_some())
+        .count();
+    if failed > 0 {
+        bail!("{failed} demo source(s) could not be deleted; run the command again to retry");
+    }
+    Ok(())
+}
+
+/// Removes every entry of a source, waits until they are gone, and deletes the source. Deleting
+/// alone would leave the entries behind.
+async fn remove(client: &Client, source: &Source) -> Result<()> {
+    if source.status != SourceStatus::Purging {
+        client.purge_source(&source.id).await?;
+    }
+    purged(client, &source.id).await?;
+    client.delete_source(&source.id).await?;
+    Ok(())
 }
 
 /// The entry count of every source of `profile`: the default unless `overrides` names it.
