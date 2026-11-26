@@ -17,6 +17,7 @@ mod events;
 mod lifecycles;
 mod managed_tags;
 mod media;
+mod relations;
 mod segments;
 mod sources;
 
@@ -34,7 +35,12 @@ pub use cards::{
     NewCardDefinition, SortDirection,
 };
 pub use client::{API_URL, Client, http_client};
-pub use destinations::{DestinationEntries, DestinationEntry, DestinationEntrySearch};
+pub use destinations::{
+    Destination, DestinationChanges, DestinationEndpoint, DestinationEntries, DestinationEntry,
+    DestinationEntrySearch, DestinationFilter, DestinationVersion, EndpointChanges,
+    EndpointContent, EndpointProperty, FirstVersion, NewDestination, NewEndpoint, Publication,
+    PublicationStep, VersionAccess, VersionChanges, VersionLanguage, VersionState,
+};
 pub use error::Error;
 pub use events::{
     Acknowledged, Event, EventBatch, EventPage, EventPosition, EventStream, EventType,
@@ -52,6 +58,10 @@ pub use managed_tags::{
 pub use media::{
     Conversion, ConversionMode, ConversionParameters, ConversionPreset, ConversionPresetSettings,
     ConvertedImage, ImageConversion, ImageFormat, NewConversionPreset,
+};
+pub use relations::{
+    NewRelationDefinition, RelationChanges, RelationDefinition, RelationFilter, RelationMatch,
+    RelationStatus,
 };
 pub use segments::{
     NewSegment, Segment, SegmentChanges, SegmentFilter, SegmentStatus, SegmentType,

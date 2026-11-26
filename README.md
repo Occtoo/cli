@@ -236,13 +236,54 @@ occtoo segments delete products summer             # asks first; --yes in a scri
 
 A segment takes only a part of the predicate language; `occtoo segments create --help` lists it.
 
-## Destinations
+## Relations
 
-Search what one endpoint of a destination publishes. A destination has versions and a version has
-endpoints; the API cannot list them, so all three are arguments.
+A relation links the cards of two card definitions: a source card is related to the target cards
+whose value of one property matches its own. Segments and destination endpoints follow relations.
 
 ```bash
-occtoo destinations entries search webshop 1 products --sort name --limit 5
+occtoo relations list --source-card products
+occtoo relations show productVariants
+occtoo relations create                            # prompts: pick both cards and the properties
+occtoo relations create --file relation.json
+occtoo relations edit productVariants              # prompts, or JSON through --file or stdin
+occtoo relations delete productVariants            # asks first; --yes in a script
+```
+
+The links between cards are built in the background: a new relation is `Initializing` until it
+is `Active`.
+
+## Destinations
+
+A destination is an API that publishes card entries. It has versions, a version has endpoints,
+and an endpoint returns properties of one card. From nothing to a published API:
+
+```bash
+occtoo destinations create                         # prompts, or JSON through --file or stdin
+occtoo destinations versions create webshop        # first version: access and languages
+occtoo destinations endpoints create webshop latest   # prompts: pick a card and its properties
+occtoo destinations publish webshop                # waits until the version is live
+```
+
+Wherever a version is asked for, `latest` stands for the highest one.
+
+```bash
+occtoo destinations list
+occtoo destinations show webshop                   # the destination and its versions
+occtoo destinations versions show webshop          # settings, endpoints, steps of the latest publish
+occtoo destinations versions create webshop        # later versions copy the latest one
+occtoo destinations endpoints edit webshop latest products    # tick the properties it returns
+occtoo destinations endpoints discard webshop latest products # drop what waits for a publish
+occtoo destinations versions delete webshop 1      # asks first; --yes in a script
+```
+
+Before a version is published its endpoints change at once. On a published version new content
+waits as pending until the next `occtoo destinations publish`.
+
+Search what one endpoint publishes:
+
+```bash
+occtoo destinations entries search webshop latest products --sort name --limit 5
 occtoo destinations entries search webshop 1 products --output json | jq '.items[].content'
 ```
 
