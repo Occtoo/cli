@@ -167,6 +167,33 @@ pub(super) async fn delete(endpoints: &Endpoints, id: &str, yes: bool) -> Result
     Ok(())
 }
 
+/// Asks which of the active card definitions, and reads the picked one with its properties.
+pub(in crate::commands) async fn pick_card(
+    client: &Client,
+    question: &str,
+) -> Result<CardDefinition> {
+    let filter = CardFilter {
+        name: None,
+        status: Some(CardStatus::Active),
+    };
+    let cards = client.list_card_definitions(&filter, PICK_LIMIT).await?;
+    if cards.is_empty() {
+        bail!(
+            "there is no active card definition: create one with `occtoo cards create` and \
+             activate it"
+        );
+    }
+    let id = cards
+        .iter()
+        .fold(cliclack::select(question), |select, card| {
+            select.item(card.id.clone(), &card.name, &card.id)
+        })
+        .filter_mode()
+        .max_rows(PICK_ROWS)
+        .interact()?;
+    Ok(client.card_definition(&id).await?)
+}
+
 /// Asks for a card definition that takes its properties from one source.
 async fn prompt_card(client: &Client) -> Result<NewCardDefinition> {
     cliclack::intro("Create a card definition")?;

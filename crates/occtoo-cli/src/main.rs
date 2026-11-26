@@ -8,6 +8,7 @@ mod commands {
     pub mod lifecycles;
     pub mod managed_tags;
     pub mod media;
+    pub mod relations;
     pub mod segments;
     pub mod sources;
 }
@@ -70,7 +71,7 @@ enum Command {
     /// Fill an organization with realistic demo data
     #[command(subcommand)]
     Demo(commands::demo::DemoCommand),
-    /// Search the entries a destination publishes
+    /// Manage destinations: the APIs that publish card entries, their versions and endpoints
     #[command(subcommand)]
     Destinations(commands::destinations::DestinationsCommand),
     /// Watch and read what happens in the organization
@@ -85,6 +86,9 @@ enum Command {
     /// Upload files to media sources and convert images
     #[command(subcommand)]
     Media(commands::media::MediaCommand),
+    /// Manage relations: the links between the cards of two card definitions
+    #[command(subcommand)]
+    Relations(commands::relations::RelationsCommand),
     /// Manage the segments of a card: named selections of its entries
     #[command(subcommand)]
     Segments(commands::segments::SegmentsCommand),
@@ -128,6 +132,7 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Lifecycles(command) => commands::lifecycles::run(command, &cli.endpoints).await,
         Command::ManagedTags(command) => commands::managed_tags::run(command, &cli.endpoints).await,
         Command::Media(command) => commands::media::run(command, &cli.endpoints).await,
+        Command::Relations(command) => commands::relations::run(command, &cli.endpoints).await,
         Command::Segments(command) => commands::segments::run(command, &cli.endpoints).await,
         Command::Sources(command) => commands::sources::run(command, &cli.endpoints).await,
         Command::Whoami { output } => commands::auth::whoami(&cli.endpoints, output).await,

@@ -14,7 +14,7 @@ use crate::Endpoints;
 use crate::input::json_input;
 use crate::output::{Output, print_json, short_time, table, value_text};
 
-mod definitions;
+pub(super) mod definitions;
 
 /// The most entries the API returns in one page.
 const PAGE: u32 = 100;
