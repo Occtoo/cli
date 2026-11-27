@@ -14,6 +14,7 @@ mod client;
 mod destinations;
 mod error;
 mod events;
+mod languages;
 mod lifecycles;
 mod managed_tags;
 mod media;
@@ -31,10 +32,10 @@ pub use assets::{
 pub use auth::{AUTH_URL, Authority, Credential, DeviceCode, Session};
 pub use cards::{
     CardDefinition, CardDefinitionChanges, CardEntries, CardEntry, CardEntrySearch, CardEntrySort,
-    CardFilter, CardProperty, CardPropertyChanges, CardStatus, CardSummary, Facet, FacetValue,
-    NewCardDefinition, SortDirection,
+    CardExport, CardFilter, CardProperty, CardPropertyChanges, CardStatus, CardSummary, ExportFile,
+    ExportFormat, ExportStatus, Facet, FacetValue, NewCardDefinition, NewCardExport, SortDirection,
 };
-pub use client::{API_URL, Client, http_client};
+pub use client::{API_URL, Client, Download, http_client};
 pub use destinations::{
     Destination, DestinationChanges, DestinationEndpoint, DestinationEntries, DestinationEntry,
     DestinationEntrySearch, DestinationFilter, DestinationVersion, EndpointChanges,
@@ -43,9 +44,12 @@ pub use destinations::{
 };
 pub use error::Error;
 pub use events::{
-    Acknowledged, Event, EventBatch, EventPage, EventPosition, EventStream, EventType,
-    EventsMetadata,
+    Acknowledged, CreatedEventDestination, Event, EventBatch, EventDelivery, EventDeliveryStatus,
+    EventDestination, EventDestinationChanges, EventDestinationSettings, EventDestinationStatus,
+    EventDestinationType, EventPage, EventPosition, EventStream, EventType, EventsMetadata,
+    NewEventDestination,
 };
+pub use languages::{Language, Languages};
 pub use lifecycles::{
     EntryAssessment, EntryReadiness, Lifecycle, LifecycleFilter, LifecycleInitialization,
     LifecyclePreview, LifecycleRevision, LifecycleState, Readiness, ReadinessState, RuleAssessment,
@@ -63,6 +67,7 @@ pub use relations::{
     NewRelationDefinition, RelationChanges, RelationDefinition, RelationFilter, RelationMatch,
     RelationStatus,
 };
+pub use reqwest::Body;
 pub use segments::{
     NewSegment, Segment, SegmentChanges, SegmentFilter, SegmentStatus, SegmentType,
 };

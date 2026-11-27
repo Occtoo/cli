@@ -1,3 +1,6 @@
+use std::io::Write;
+use std::path::Path;
+
 use anyhow::{Context, Result};
 use clap::ValueEnum;
 use comfy_table::presets::UTF8_FULL_CONDENSED;
@@ -29,6 +32,37 @@ pub fn table(header: &[&str]) -> Table {
         .set_content_arrangement(ContentArrangement::Dynamic)
         .set_header(header.to_vec());
     table
+}
+
+/// Saves a file that is being downloaded to `path`, piece by piece, and gives its size in
+/// bytes. The pieces go to `<path>.part`, which takes the name `path` only once all of them are
+/// there, so a download that breaks off never leaves half a file under the final name.
+pub async fn save(mut download: occtoo::Download, path: &Path) -> Result<u64> {
+    let name = path
+        .file_name()
+        .with_context(|| format!("`{}` is not a file name", path.display()))?;
+    let part = path.with_file_name(format!("{}.part", name.to_string_lossy()));
+    let unwritable = || format!("could not write `{}`", part.display());
+    let mut file = std::fs::File::create(&part).with_context(unwritable)?;
+    let mut size = 0u64;
+    loop {
+        match download.next().await {
+            Ok(Some(piece)) => {
+                file.write_all(&piece).with_context(unwritable)?;
+                size += piece.len() as u64;
+            }
+            Ok(None) => break,
+            Err(error) => {
+                // Best effort: what is left of a broken download is of no use.
+                let _ = std::fs::remove_file(&part);
+                return Err(anyhow::Error::new(error).context("the download broke off"));
+            }
+        }
+    }
+    file.flush().with_context(unwritable)?;
+    std::fs::rename(&part, path)
+        .with_context(|| format!("could not write `{}`", path.display()))?;
+    Ok(size)
 }
 
 /// A stored value as a person reads it: text as it is, the items of a list separated by

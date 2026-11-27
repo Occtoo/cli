@@ -224,6 +224,9 @@ pub struct CardEntrySearch {
     /// Whether to count every matching entry.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub include_total_count: bool,
+    /// Whether to return the segments each entry is in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_segments: bool,
     /// Properties to count the values of, at most 10. Each is a JSON document the API checks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub facets: Vec<Value>,
@@ -281,6 +284,112 @@ pub struct CardEntry {
     pub properties: Vec<StoredValue>,
     /// What each lifecycle the search asked for says about the entry.
     pub lifecycles: Vec<EntryReadiness>,
+    /// Ids of the segments the entry is in, when the search asked for them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segments: Option<Vec<String>>,
+}
+
+/// The format of the file an export writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExportFormat {
+    /// An Excel workbook, `.xlsx`.
+    Excel,
+    /// A delimited text file, `.csv`.
+    #[serde(rename = "CSV")]
+    Csv,
+}
+
+/// What to export from a card.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewCardExport {
+    /// Format of the file.
+    pub format: ExportFormat,
+    /// Export the entries that match this search predicate, of the kind a segment takes. Every
+    /// entry when left out.
+    #[serde(rename = "where", skip_serializing_if = "Option::is_none")]
+    pub filter: Option<Value>,
+    /// The language `filter` compares localized values in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    /// Ids of the card properties to export. Every property that is not hidden when left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub properties: Option<Vec<String>>,
+    /// Codes of the languages to export. The default language of the organization when left
+    /// out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub languages: Option<Vec<String>>,
+    /// Whether to add the time each entry last changed.
+    pub include_timestamp: bool,
+    /// What joins the items of a list value in the file. The delimiter of each card property
+    /// when left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delimiter: Option<String>,
+    /// Name of the file without its extension. The id of the card when left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filename: Option<String>,
+}
+
+/// Where an export is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExportStatus {
+    /// Waiting to start.
+    Pending,
+    /// Running.
+    InProgress,
+    /// Finished: the file can be downloaded.
+    Completed,
+    /// Stopped with an error.
+    Failed,
+    /// Cancelled by a person.
+    Cancelled,
+    /// A status this version of the library does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+impl ExportStatus {
+    /// Whether the export will not change any more.
+    pub fn is_final(self) -> bool {
+        !matches!(self, ExportStatus::Pending | ExportStatus::InProgress)
+    }
+}
+
+/// An export of the entries of a card to a file, written in the background.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CardExport {
+    /// Identifier of the export.
+    pub id: String,
+    /// Where the export is.
+    pub status: ExportStatus,
+    /// Share of the entries written, from 0 to 100. `None` while their number is not known.
+    pub progress: Option<f64>,
+    /// How many entries the export matches.
+    pub total_entries: Option<u64>,
+    /// How many entries are written so far.
+    pub processed_entries: Option<u64>,
+    /// When it was started, as an RFC 3339 timestamp.
+    pub created_at: String,
+    /// When it last changed, as an RFC 3339 timestamp.
+    pub updated_at: String,
+    /// When the export and its file stop being kept, as an RFC 3339 timestamp.
+    pub expires_at: String,
+    /// The file, once it can be downloaded.
+    pub file: Option<ExportFile>,
+}
+
+/// The file an export wrote. Its address is signed: whoever has it can download the file.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportFile {
+    /// Name of the file.
+    pub name: String,
+    /// Size of the file in bytes.
+    pub size_bytes: Option<u64>,
+    /// Where to download it from, with [`Client::download`]. New on every read and valid for
+    /// up to 24 hours.
+    pub url: String,
 }
 
 /// The values a property has among the matching entries, each with the number of entries.
@@ -376,6 +485,47 @@ impl Client {
         )
         .await
         .map(|_| ())
+    }
+
+    /// Searches the entries on the other side of a relation of one card entry, and returns one
+    /// page. The search applies to the related card; it cannot ask for lifecycles or facets.
+    pub async fn search_related_entries(
+        &self,
+        card_id: &str,
+        entry_id: &str,
+        relation_id: &str,
+        search: &CardEntrySearch,
+    ) -> Result<CardEntries, Error> {
+        let segments = [
+            "v1",
+            "card-definitions",
+            card_id,
+            "entries",
+            entry_id,
+            "relations",
+            relation_id,
+            "search",
+        ];
+        self.json(self.request(Method::POST, &segments).json(search))
+            .await
+    }
+
+    /// Starts an export of entries of a card to one file. The file is written in the
+    /// background: read the export with [`Client::card_export`] until its status is final.
+    pub async fn start_card_export(
+        &self,
+        card_id: &str,
+        export: &NewCardExport,
+    ) -> Result<CardExport, Error> {
+        let segments = ["v1", "card-definitions", card_id, "exports"];
+        self.json(self.request(Method::POST, &segments).json(export))
+            .await
+    }
+
+    /// Reads an export with its status, progress and, once it is completed, its file.
+    pub async fn card_export(&self, card_id: &str, export_id: &str) -> Result<CardExport, Error> {
+        let segments = ["v1", "card-definitions", card_id, "exports", export_id];
+        self.json(self.request(Method::GET, &segments)).await
     }
 
     /// Searches the entries of a card and returns one page.

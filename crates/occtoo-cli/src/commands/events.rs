@@ -1,15 +1,17 @@
 use std::io::{IsTerminal, Write};
+use std::path::PathBuf;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use clap::{Subcommand, ValueEnum};
 use comfy_table::Table;
 use console::style;
 use occtoo::{Event, EventPosition, EventType, EventsMetadata};
-use serde_json::Value;
 
 use super::auth;
 use crate::Endpoints;
 use crate::output::{Output, print_json, table};
+
+mod destinations;
 
 const TYPE_WIDTH: usize = 28;
 /// The most events the API returns in one page.
@@ -90,13 +92,129 @@ pub enum EventsCommand {
         #[arg(long)]
         version: Option<String>,
     },
-    /// Take the events of a durable destination, one batch at a time, and acknowledge them
+    /// Manage event destinations: webhooks and queues events are sent to, and durable
+    /// consumers to take them from
     #[command(subcommand)]
     Destinations(DestinationsCommand),
 }
 
 #[derive(Subcommand)]
 pub enum DestinationsCommand {
+    /// List event destinations
+    List {
+        /// Maximum number of destinations to return
+        #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u32).range(1..))]
+        limit: u32,
+        /// Output format
+        #[arg(long, short, value_enum)]
+        output: Option<Output>,
+    },
+    /// Show an event destination
+    Show {
+        /// Destination id or name
+        destination: String,
+        /// Output format
+        #[arg(long, short, value_enum)]
+        output: Option<Output>,
+    },
+    /// Create an event destination: answer prompts in a terminal, or give JSON through --file
+    /// or stdin
+    ///
+    /// Only events that happen after it is active are delivered. A webhook delivers nothing
+    /// until `occtoo events destinations verify`, and its signing secret is printed this once.
+    #[command(after_help = format!(
+        "JSON input. type is Webhook, AzureStorageQueue, AzureServiceBus or DurableConsumer and \
+        cannot change; configuration holds the settings of the type, and a durable consumer \
+        takes none:\n  \
+        {{\"name\": \"Orders hook\", \"type\": \"Webhook\", \"filter\": \"type eq \\\"source.updated\\\"\",\n   \
+        \"configuration\": {{\"endpoint\": \"https://example.com/hooks/occtoo\"}}}}\n  \
+        {{\"name\": \"Queue\", \"type\": \"AzureStorageQueue\", \"filter\": \"...\",\n   \
+        \"configuration\": {{\"connectionString\": \"...\", \"queueName\": \"occtoo-events\"}}}}\n  \
+        {{\"name\": \"Bus\", \"type\": \"AzureServiceBus\", \"filter\": \"...\",\n   \
+        \"configuration\": {{\"connectionString\": \"...\", \"entityName\": \"occtoo-events\"}}}}\n  \
+        {{\"name\": \"Worker\", \"type\": \"DurableConsumer\", \"filter\": \"...\"}}\n\n\
+        A connection string is a secret: pipe the JSON in rather than keeping it in a file. \
+        Every branch of the filter has to name a type.\n\n\
+        {FILTER_HELP}"
+    ))]
+    Create {
+        /// Read the destination from this JSON file
+        #[arg(long, short)]
+        file: Option<PathBuf>,
+        /// Output format
+        #[arg(long, short, value_enum)]
+        output: Option<Output>,
+    },
+    /// Change the name, filter or settings of an event destination: prompts for name and
+    /// filter in a terminal, or JSON through --file or stdin
+    #[command(
+        after_help = "JSON input, every field optional; a field left out stays as it is:\n  \
+        {\"name\": \"Orders hook\", \"filter\": \"type eq \\\"source.updated\\\"\",\n   \
+        \"configuration\": {\"endpoint\": \"https://example.com/hooks/v2\"}}\n\n\
+        A new webhook address has to be verified again."
+    )]
+    Edit {
+        /// Destination id or name
+        destination: String,
+        /// Read the changes from this JSON file
+        #[arg(long, short)]
+        file: Option<PathBuf>,
+        /// Output format
+        #[arg(long, short, value_enum)]
+        output: Option<Output>,
+    },
+    /// Delete an event destination and cancel its pending deliveries
+    Delete {
+        /// Destination id or name
+        destination: String,
+        /// Delete without asking
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Ask the address of a webhook whether it accepts events from Occtoo, and activate it
+    Verify {
+        /// Destination id or name
+        destination: String,
+        /// Output format
+        #[arg(long, short, value_enum)]
+        output: Option<Output>,
+    },
+    /// Stop delivery to an event destination. Its pending deliveries are cancelled
+    Pause {
+        /// Destination id or name
+        destination: String,
+        /// Output format
+        #[arg(long, short, value_enum)]
+        output: Option<Output>,
+    },
+    /// Start delivery to a paused event destination again
+    ///
+    /// A webhook or queue skips what happened while it was paused; a durable consumer
+    /// continues where it stopped.
+    Resume {
+        /// Destination id or name
+        destination: String,
+        /// Output format
+        #[arg(long, short, value_enum)]
+        output: Option<Output>,
+    },
+    /// List the recent deliveries of a webhook or queue, newest first
+    ///
+    /// Delivered events are kept for an hour, failed ones for seven days. A durable consumer
+    /// has no deliveries.
+    Deliveries {
+        /// Destination id or name
+        destination: String,
+        /// Only deliveries that failed, with the error of their last attempt
+        #[arg(long)]
+        failed: bool,
+        /// Maximum number of deliveries to return
+        #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(u32).range(1..))]
+        limit: u32,
+        /// Output format
+        #[arg(long, short, value_enum)]
+        output: Option<Output>,
+    },
     /// Take the next batch of events of a durable destination
     ///
     /// The batch is yours for --visibility seconds. Acknowledge it in that time with
@@ -106,13 +224,13 @@ pub enum DestinationsCommand {
         after_help = "With --output json the batch is one document: {\"leaseId\", \"generation\", \
         \"attempt\", \"events\"}.\n\n\
         Examples:\n  \
-        occtoo events destinations pull <ID> --ack\n  \
-        batch=$(occtoo events destinations pull <ID> --output json)\n  \
-        occtoo events destinations ack <ID> $(jq -r '.leaseId, .generation' <<< \"$batch\")"
+        occtoo events destinations pull <DESTINATION> --ack\n  \
+        batch=$(occtoo events destinations pull <DESTINATION> --output json)\n  \
+        occtoo events destinations ack <DESTINATION> $(jq -r '.leaseId, .generation' <<< \"$batch\")"
     )]
     Pull {
-        /// Destination id
-        id: String,
+        /// Destination id or name
+        destination: String,
         /// Maximum number of events to take
         #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..))]
         limit: u32,
@@ -131,8 +249,8 @@ pub enum DestinationsCommand {
     },
     /// Tell a durable destination that a batch is handled
     Ack {
-        /// Destination id
-        id: String,
+        /// Destination id or name
+        destination: String,
         /// The `leaseId` of the batch
         lease: String,
         /// The `generation` of the batch
@@ -172,37 +290,8 @@ pub async fn run(command: EventsCommand, endpoints: &Endpoints) -> Result<()> {
         EventsCommand::Schema { kind, version } => {
             schema(endpoints, &kind, version.as_deref()).await
         }
-        EventsCommand::Destinations(DestinationsCommand::Pull {
-            id,
-            limit,
-            visibility,
-            worker,
-            ack,
-            output,
-        }) => {
-            let lease = Lease {
-                limit,
-                visibility,
-                worker: worker.as_deref(),
-                ack,
-            };
-            pull(endpoints, &id, &lease, output).await
-        }
-        EventsCommand::Destinations(DestinationsCommand::Ack {
-            id,
-            lease,
-            generation,
-            failed,
-        }) => acknowledge(endpoints, &id, &lease, generation, !failed).await,
+        EventsCommand::Destinations(command) => destinations::run(command, endpoints).await,
     }
-}
-
-/// How `destinations pull` takes a batch.
-struct Lease<'a> {
-    limit: u32,
-    visibility: u32,
-    worker: Option<&'a str>,
-    ack: bool,
 }
 
 async fn subscribe(
@@ -358,72 +447,6 @@ async fn schema(endpoints: &Endpoints, kind: &str, version: Option<&str>) -> Res
     print_json(&schema)
 }
 
-async fn pull(endpoints: &Endpoints, id: &str, lease: &Lease<'_>, output: Format) -> Result<()> {
-    let client = auth::client(endpoints).await?;
-    let batch = client
-        .pull_destination_events(id, lease.limit, lease.visibility, lease.worker)
-        .await?;
-    let Some(batch) = batch else {
-        eprintln!("No new events.");
-        return Ok(());
-    };
-    match output {
-        Format::Json => print_json(&batch)?,
-        Format::Text => {
-            let width = terminal_width();
-            for event in &batch.events {
-                if !emit(&batch_line(event, width))? {
-                    // Nobody read the events, so they are not acknowledged.
-                    return Ok(());
-                }
-            }
-        }
-    }
-    if lease.ack {
-        return acknowledge(endpoints, id, &batch.lease_id, batch.generation, true).await;
-    }
-    eprintln!(
-        "{} event(s), handed out {} time(s). Acknowledge within {} seconds:\n  \
-         occtoo events destinations ack {id} {} {}",
-        batch.events.len(),
-        batch.attempt,
-        lease.visibility,
-        batch.lease_id,
-        batch.generation
-    );
-    Ok(())
-}
-
-/// An event of a batch on one line. One that is not a CloudEvent is printed as it came.
-fn batch_line(event: &Value, width: Option<usize>) -> String {
-    match serde_json::from_value::<Event>(event.clone()) {
-        Ok(event) => text_line(&event, &moment(event.time.as_deref()), width),
-        Err(_) => event.to_string(),
-    }
-}
-
-async fn acknowledge(
-    endpoints: &Endpoints,
-    id: &str,
-    lease_id: &str,
-    generation: i32,
-    handled: bool,
-) -> Result<()> {
-    let acknowledged = auth::client(endpoints)
-        .await?
-        .acknowledge_events(id, lease_id, generation, handled)
-        .await?;
-    match (acknowledged.status.as_str(), handled) {
-        ("stale", _) => bail!(
-            "the batch was no longer yours: it took longer than its visibility and was handed \
-             out again. Nothing was acknowledged"
-        ),
-        (_, true) => eprintln!("Acknowledged."),
-        (_, false) => eprintln!("Marked as failed. The batch will be handed out again."),
-    }
-    Ok(())
-}
-
 fn terminal_width() -> Option<usize> {
     std::io::stdout()
         .is_terminal()
@@ -510,14 +533,6 @@ mod tests {
             "2026-11-20 10:15:30"
         );
         assert_eq!(moment(None), "----------  --:--:--");
-    }
-
-    #[test]
-    fn batch_line_event_that_is_not_a_cloud_event_is_printed_as_it_came() {
-        assert_eq!(
-            batch_line(&serde_json::json!({ "a": 1 }), None),
-            r#"{"a":1}"#
-        );
     }
 
     #[test]

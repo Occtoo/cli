@@ -4,8 +4,8 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand, ValueEnum};
 use comfy_table::Table;
 use occtoo::{
-    CardEntries, CardEntry, CardEntrySearch, CardEntrySort, CardFilter, CardStatus, EntryReadiness,
-    Facet, ReadinessState, SortDirection,
+    CardEntries, CardEntry, CardEntrySearch, CardEntrySort, CardFilter, CardStatus, Client,
+    EntryReadiness, Facet, ReadinessState, SortDirection,
 };
 use serde_json::{Value, json};
 
@@ -15,6 +15,7 @@ use crate::input::json_input;
 use crate::output::{Output, print_json, short_time, table, value_text};
 
 pub(super) mod definitions;
+mod export;
 
 /// The most entries the API returns in one page.
 const PAGE: u32 = 100;
@@ -119,9 +120,72 @@ pub enum CardsCommand {
         #[arg(long, short)]
         yes: bool,
     },
+    /// Export entries of a card to a CSV or Excel file and download it
+    ///
+    /// The file is written in the background; the command shows the progress, waits and saves
+    /// the file. Ctrl-C stops the waiting, not the export: --id picks it up again.
+    #[command(
+        after_help = "The format follows the name given to --out (.csv or .xlsx), or --format; CSV \
+        when neither says. Without --out the file is saved in the current folder under the name \
+        the API gives it.\n\n\
+        --where takes a search predicate as JSON, of the kind a segment takes; see \
+        `occtoo segments create --help`. At most 500,000 entries can be exported at once.\n\n\
+        Examples:\n  \
+        occtoo cards export products\n  \
+        occtoo cards export products --out products.xlsx --languages en,sv\n  \
+        occtoo cards export products --properties title,price --where '{\"boolean\": {\"property\": \"active\", \"eq\": true}}'\n  \
+        occtoo cards export products --id <EXPORT> --out products.csv"
+    )]
+    Export {
+        /// Card definition id
+        card: String,
+        /// Where to save the file: a file name, or a folder
+        #[arg(long, value_name = "PATH")]
+        out: Option<PathBuf>,
+        /// Format of the file
+        #[arg(long, value_enum)]
+        format: Option<FormatArg>,
+        /// Only entries that match this search predicate
+        #[arg(long = "where", value_name = "JSON")]
+        filter: Option<String>,
+        /// Properties to export, separated by commas. Left out: every property that is not hidden
+        #[arg(long, value_delimiter = ',', value_name = "IDS")]
+        properties: Vec<String>,
+        /// Languages to export, separated by commas. Left out: the default language
+        #[arg(long, value_delimiter = ',', value_name = "CODES")]
+        languages: Vec<String>,
+        /// The language --where compares localized values in
+        #[arg(long)]
+        language: Option<String>,
+        /// Add the time each entry last changed
+        #[arg(long)]
+        timestamps: bool,
+        /// What joins the items of a list value. Left out: the delimiter of each property
+        #[arg(long)]
+        delimiter: Option<String>,
+        /// Wait for and download an export that was started before, instead of starting one
+        #[arg(
+            long,
+            value_name = "EXPORT",
+            conflicts_with_all = [
+                "format", "filter", "properties", "languages", "language", "timestamps",
+                "delimiter",
+            ]
+        )]
+        id: Option<String>,
+        /// Output format
+        #[arg(long, short, value_enum)]
+        output: Option<Output>,
+    },
     /// Search the entries of a card
     #[command(subcommand)]
     Entries(CardEntriesCommand),
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum FormatArg {
+    Csv,
+    Excel,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -169,7 +233,7 @@ pub enum CardEntriesCommand {
             short,
             conflicts_with_all = [
                 "filter", "properties", "segment", "language", "sort", "lifecycle", "state",
-                "facet", "count", "limit",
+                "facet", "show_segments", "count", "limit",
             ]
         )]
         file: Option<PathBuf>,
@@ -177,6 +241,65 @@ pub enum CardEntriesCommand {
         #[arg(long, short, value_enum)]
         output: Option<Output>,
     },
+    /// Find the entries that a relation links to one entry
+    #[command(
+        after_help = "The entries come from the card on the other side of the relation, and \
+        --properties, --where and --sort name properties of that card. `--sort @position` \
+        follows the order of the relation itself. `occtoo relations list --source-card <CARD>` \
+        lists the relations of a card.\n\n\
+        --file takes the whole request as the API takes it and reads one page; see \
+        `occtoo cards entries search --help`. Lifecycles and facets cannot be asked for here.\n\n\
+        Examples:\n  \
+        occtoo cards entries related products sku-1 productVariants --properties sku,size\n  \
+        occtoo cards entries related products sku-1 productVariants --sort @position --count"
+    )]
+    Related {
+        /// Card definition id
+        card: String,
+        /// Entry id
+        entry: String,
+        /// Relation definition id
+        relation: String,
+        #[command(flatten)]
+        query: RelatedArgs,
+        /// Read the whole search request from this JSON file instead of the flags
+        #[arg(
+            long,
+            short,
+            conflicts_with_all = [
+                "filter", "properties", "language", "sort", "show_segments", "count", "limit",
+            ]
+        )]
+        file: Option<PathBuf>,
+        /// Output format
+        #[arg(long, short, value_enum)]
+        output: Option<Output>,
+    },
+}
+
+#[derive(Args)]
+pub struct RelatedArgs {
+    /// Only related entries that match this search predicate
+    #[arg(long = "where", value_name = "JSON")]
+    filter: Option<String>,
+    /// Properties to show, separated by commas
+    #[arg(long, value_delimiter = ',', value_name = "IDS")]
+    properties: Vec<String>,
+    /// The language the search works in, for localized values
+    #[arg(long)]
+    language: Option<String>,
+    /// Order by this property; add `:desc` for largest first. Repeat for several
+    #[arg(long, value_name = "PROPERTY[:asc|desc]")]
+    sort: Vec<String>,
+    /// Show the segments each entry is in
+    #[arg(long)]
+    show_segments: bool,
+    /// Count every related entry
+    #[arg(long)]
+    count: bool,
+    /// Maximum number of entries to return
+    #[arg(long, default_value_t = 25, value_parser = clap::value_parser!(u32).range(1..))]
+    limit: u32,
 }
 
 #[derive(Args)]
@@ -205,6 +328,9 @@ pub struct QueryArgs {
     /// Count the values of this property among the matching entries. Repeat for several
     #[arg(long, value_name = "PROPERTY")]
     facet: Vec<String>,
+    /// Show the segments each entry is in
+    #[arg(long)]
+    show_segments: bool,
     /// Count every matching entry
     #[arg(long)]
     count: bool,
@@ -256,13 +382,82 @@ pub async fn run(command: CardsCommand, endpoints: &Endpoints) -> Result<()> {
             query,
             file,
             output,
-        }) => search_entries(endpoints, &card, &query, file.as_deref(), output).await,
+        }) => search_entries(endpoints, &card, None, &query, file.as_deref(), output).await,
+        CardsCommand::Entries(CardEntriesCommand::Related {
+            card,
+            entry,
+            relation,
+            query,
+            file,
+            output,
+        }) => {
+            let query = QueryArgs {
+                filter: query.filter,
+                properties: query.properties,
+                segment: None,
+                language: query.language,
+                sort: query.sort,
+                lifecycle: Vec::new(),
+                state: None,
+                facet: Vec::new(),
+                show_segments: query.show_segments,
+                count: query.count,
+                limit: query.limit,
+            };
+            let related = Some((entry.as_str(), relation.as_str()));
+            search_entries(endpoints, &card, related, &query, file.as_deref(), output).await
+        }
+        CardsCommand::Export {
+            card,
+            out,
+            format,
+            filter,
+            properties,
+            languages,
+            language,
+            timestamps,
+            delimiter,
+            id,
+            output,
+        } => {
+            let request = export::Request {
+                out: out.as_deref(),
+                format,
+                filter: filter.as_deref(),
+                properties,
+                languages,
+                language,
+                timestamps,
+                delimiter,
+                id: id.as_deref(),
+            };
+            export::run(endpoints, &card, request, output).await
+        }
+    }
+}
+
+/// Reads one page of the entries of a card, or of the entries a relation links to one entry
+/// of it, named as `(entry, relation)`.
+async fn page(
+    client: &Client,
+    card_id: &str,
+    related: Option<(&str, &str)>,
+    search: &CardEntrySearch,
+) -> Result<CardEntries, occtoo::Error> {
+    match related {
+        Some((entry, relation)) => {
+            client
+                .search_related_entries(card_id, entry, relation, search)
+                .await
+        }
+        None => client.search_card_entries(card_id, search).await,
     }
 }
 
 async fn search_entries(
     endpoints: &Endpoints,
     card_id: &str,
+    related: Option<(&str, &str)>,
     query: &QueryArgs,
     file: Option<&Path>,
     output: Option<Output>,
@@ -289,21 +484,21 @@ async fn search_entries(
         }
         _ => search,
     };
-    let mut found = client.search_card_entries(card_id, &search).await?;
+    let mut found = page(&client, card_id, related, &search).await?;
     while let (Some(after), Some(wanted)) = (found.after.clone(), wanted) {
         if found.items.len() >= wanted {
             break;
         }
-        let next = CardEntrySearch {
+        let request = CardEntrySearch {
             after: Some(after),
             limit: Some(page_size(wanted - found.items.len())),
             include_total_count: false,
             facets: Vec::new(),
             ..search.clone()
         };
-        let page = client.search_card_entries(card_id, &next).await?;
-        found.items.extend(page.items);
-        found.after = page.after;
+        let next = page(&client, card_id, related, &request).await?;
+        found.items.extend(next.items);
+        found.after = next.after;
     }
     if let Some(Output::Json) = output {
         return print_json(&found);
@@ -311,7 +506,12 @@ async fn search_entries(
     if search.include_entries != Some(false) {
         println!(
             "{}",
-            entries_table(&found.items, &search.properties, &search.lifecycle_ids)
+            entries_table(
+                &found.items,
+                &search.properties,
+                &search.lifecycle_ids,
+                search.include_segments
+            )
         );
     }
     for facet in &found.facets {
@@ -376,6 +576,7 @@ fn search(query: &QueryArgs, segment_group: Option<&str>) -> Result<CardEntrySea
         after: None,
         include_entries: None,
         include_total_count: query.count,
+        include_segments: query.show_segments,
         facets: query
             .facet
             .iter()
@@ -402,7 +603,12 @@ pub(super) fn sorted_by(sort: &str) -> Result<CardEntrySort> {
 }
 
 /// One row per entry, with a column for every property and lifecycle that was asked for.
-fn entries_table(entries: &[CardEntry], properties: &[String], lifecycles: &[String]) -> Table {
+fn entries_table(
+    entries: &[CardEntry],
+    properties: &[String],
+    lifecycles: &[String],
+    segments: bool,
+) -> Table {
     let readiness_titles = lifecycles.iter().map(|id| match lifecycles.len() {
         1 => "Readiness".to_owned(),
         _ => format!("Readiness {}", id.get(..8).unwrap_or(id)),
@@ -411,6 +617,7 @@ fn entries_table(entries: &[CardEntry], properties: &[String], lifecycles: &[Str
         .into_iter()
         .chain(properties.iter().cloned())
         .chain(readiness_titles)
+        .chain(segments.then(|| "Segments".to_owned()))
         .collect();
     let mut table = table(&titles.iter().map(String::as_str).collect::<Vec<_>>());
     table.add_rows(entries.iter().map(|entry| {
@@ -438,6 +645,15 @@ fn entries_table(entries: &[CardEntry], properties: &[String], lifecycles: &[Str
             .into_iter()
             .chain(values)
             .chain(readiness)
+            .chain(segments.then(|| {
+                entry
+                    .segments
+                    .iter()
+                    .flatten()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }))
             .collect::<Vec<String>>()
     }));
     table
@@ -495,6 +711,7 @@ mod tests {
             lifecycle: Vec::new(),
             state: None,
             facet: Vec::new(),
+            show_segments: false,
             count: false,
             limit: 25,
         }

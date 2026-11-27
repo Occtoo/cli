@@ -481,12 +481,9 @@ async fn send(
 
 /// Sends the bytes of one file. The error is text, to be reported next to the file.
 async fn transfer(client: &Client, upload: &Upload, url: &str) -> Result<(), String> {
-    let content = std::fs::read(&upload.file.path)
-        .map_err(|error| format!("could not read the file: {error}"))?;
-    client
-        .upload(url, content)
+    super::send_file(client, &upload.file.path, url)
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| format!("{error:#}"))
 }
 
 /// Asks which media source and which of its folders to upload to.
