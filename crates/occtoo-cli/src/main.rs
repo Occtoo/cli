@@ -5,6 +5,7 @@ mod commands {
     pub mod demo;
     pub mod destinations;
     pub mod events;
+    pub mod languages;
     pub mod lifecycles;
     pub mod managed_tags;
     pub mod media;
@@ -77,6 +78,9 @@ enum Command {
     /// Watch and read what happens in the organization
     #[command(subcommand)]
     Events(commands::events::EventsCommand),
+    /// Manage the languages of the organization
+    #[command(subcommand)]
+    Languages(commands::languages::LanguagesCommand),
     /// Manage the lifecycles of a card: steps and rules that tell how far an entry has come
     #[command(subcommand)]
     Lifecycles(commands::lifecycles::LifecyclesCommand),
@@ -129,6 +133,7 @@ async fn run(cli: Cli) -> Result<()> {
             commands::destinations::run(command, &cli.endpoints).await
         }
         Command::Events(command) => commands::events::run(command, &cli.endpoints).await,
+        Command::Languages(command) => commands::languages::run(command, &cli.endpoints).await,
         Command::Lifecycles(command) => commands::lifecycles::run(command, &cli.endpoints).await,
         Command::ManagedTags(command) => commands::managed_tags::run(command, &cli.endpoints).await,
         Command::Media(command) => commands::media::run(command, &cli.endpoints).await,

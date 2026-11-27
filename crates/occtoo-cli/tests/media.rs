@@ -119,7 +119,9 @@ fn media_upload_folder_mirrors_folders_skips_what_is_stored_and_confirms() {
             .path("/blob/front.jpg")
             .query_param("sig", "1")
             .header("x-ms-blob-type", "BlockBlob")
+            .header("content-length", "5")
             .header_missing("x-api-key")
+            .header_missing("transfer-encoding")
             .body("FRONT");
         then.status(201);
     });
@@ -311,6 +313,7 @@ fn media_convert_preset_saves_the_result_next_to_the_image() {
         when.method(PUT)
             .path("/originals/hero.jpg")
             .header("x-ms-blob-type", "BlockBlob")
+            .header("content-length", "4")
             .body("HERO");
         then.status(201);
     });

@@ -498,3 +498,180 @@ fn destinations_entries_search_follows_the_cursor_up_to_the_limit() {
     );
     assert!(stderr.contains("2 of 9 entries"), "{stderr}");
 }
+
+fn export(status: &str, progress: Value, file: Value) -> Value {
+    json!({
+        "id": "5d1f5f0c-6b0a-4c1e-9a53-0d5f3f1f2a10",
+        "status": status,
+        "progress": progress,
+        "totalEntries": 2,
+        "processedEntries": 2,
+        "createdAt": "2026-11-20T10:15:30Z",
+        "updatedAt": "2026-11-20T10:15:40Z",
+        "expiresAt": "2026-11-27T10:15:30Z",
+        "file": file
+    })
+}
+
+#[test]
+fn cards_export_starts_waits_downloads_and_prints_where_the_file_is() {
+    let server = MockServer::start();
+    let out = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("export_products.xlsx");
+    let _ = std::fs::remove_file(&out);
+    let started = server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/card-definitions/product/exports")
+            .json_body(json!({
+                "format": "Excel",
+                "where": { "boolean": { "property": "active", "eq": true } },
+                "properties": ["title", "price"],
+                "languages": ["en", "sv"],
+                "includeTimestamp": false
+            }));
+        then.status(202)
+            .json_body(export("Pending", Value::Null, Value::Null));
+    });
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/v1/card-definitions/product/exports/5d1f5f0c-6b0a-4c1e-9a53-0d5f3f1f2a10");
+        then.status(200).json_body(export(
+            "Completed",
+            json!(100.0),
+            json!({ "name": "product.xlsx", "sizeBytes": 4, "url": server.url("/files/product.xlsx?sig=1") }),
+        ));
+    });
+    let downloaded = server.mock(|when, then| {
+        when.method(GET)
+            .path("/files/product.xlsx")
+            .query_param("sig", "1")
+            .header_missing("x-api-key");
+        then.status(200).body("XLSX");
+    });
+
+    let output = occtoo(
+        &server,
+        &[
+            "cards",
+            "export",
+            "product",
+            "--out",
+            out.to_str().unwrap(),
+            "--where",
+            r#"{"boolean": {"property": "active", "eq": true}}"#,
+            "--properties",
+            "title,price",
+            "--languages",
+            "en,sv",
+        ],
+        "",
+    );
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    started.assert();
+    downloaded.assert();
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "XLSX");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        out.to_str().unwrap()
+    );
+    assert!(
+        stderr.contains("--id 5d1f5f0c-6b0a-4c1e-9a53-0d5f3f1f2a10"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn cards_export_that_fails_exits_with_its_status_and_saves_nothing() {
+    let server = MockServer::start();
+    let started = server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/card-definitions/product/exports");
+        then.status(500);
+    });
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/v1/card-definitions/product/exports/5d1f5f0c-6b0a-4c1e-9a53-0d5f3f1f2a10");
+        then.status(200)
+            .json_body(export("Failed", Value::Null, Value::Null));
+    });
+
+    let output = occtoo(
+        &server,
+        &[
+            "cards",
+            "export",
+            "product",
+            "--id",
+            "5d1f5f0c-6b0a-4c1e-9a53-0d5f3f1f2a10",
+        ],
+        "",
+    );
+
+    assert!(!output.status.success());
+    started.assert_calls(0);
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("ended as Failed"));
+}
+
+#[test]
+fn cards_entries_related_searches_the_other_side_of_the_relation() {
+    let server = MockServer::start();
+    let searched = server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/card-definitions/product/entries/sku-1/relations/productVariants/search")
+            .json_body(json!({
+                "sort": [{ "property": "@position", "direction": "Ascending" }],
+                "properties": ["size"],
+                "limit": 25,
+                "includeSegments": true
+            }));
+        then.status(200).json_body(json!({
+            "items": [{
+                "id": "sku-1-m",
+                "createdAt": "2026-11-19T20:58:35Z",
+                "updatedAt": "2026-11-20T13:58:35Z",
+                "properties": [{
+                    "id": "size", "value": "M", "type": "Text", "delimiter": null,
+                    "lastUpdated": "2026-11-20T13:58:35Z", "language": null
+                }],
+                "lifecycles": [],
+                "segments": ["summer", "outlet"]
+            }],
+            "after": null,
+            "totalCount": null,
+            "lifecycleStates": [],
+            "facets": []
+        }));
+    });
+
+    let output = occtoo(
+        &server,
+        &[
+            "cards",
+            "entries",
+            "related",
+            "product",
+            "sku-1",
+            "productVariants",
+            "--properties",
+            "size",
+            "--sort",
+            "@position",
+            "--show-segments",
+        ],
+        "",
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    searched.assert();
+    assert!(
+        stdout.contains("sku-1-m") && stdout.contains("summer, outlet"),
+        "{stdout}"
+    );
+}

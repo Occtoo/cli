@@ -220,6 +220,18 @@ occtoo cards entries search products --lifecycle <ID> --state incomplete --count
 occtoo cards entries search products --segment summer --properties name            # what a segment holds
 occtoo cards entries search products --facet brand --limit 1                       # which brands, how many each
 occtoo cards entries search products --where '{"hasValue": {"property": "image"}}' --output json
+occtoo cards entries search products --show-segments                               # which segments each is in
+occtoo cards entries related products sku-1 productVariants --properties sku,size  # what a relation links to
+```
+
+Export entries of a card to a file. The command starts the export, shows its progress and saves
+the file; the format follows the file name:
+
+```bash
+occtoo cards export products                              # products.csv in the current folder
+occtoo cards export products --out products.xlsx --languages en,sv
+occtoo cards export products --properties title,price --where '{"boolean": {"property": "active", "eq": true}}'
+occtoo cards export products --id <EXPORT>                # pick up an export after Ctrl-C
 ```
 
 ## Segments
@@ -286,6 +298,20 @@ Search what one endpoint publishes:
 occtoo destinations entries search webshop latest products --sort name --limit 5
 occtoo destinations entries search webshop 1 products --output json | jq '.items[].content'
 ```
+
+## Languages
+
+The languages of the organization, and the default one that card exports use.
+
+```bash
+occtoo languages list
+occtoo languages set sv --name Swedish             # adds the language, or renames it
+occtoo languages set en --default
+occtoo languages remove sv                         # asks first; --yes in a script
+```
+
+The API replaces the whole list at once, so `set` and `remove` read it, change it and send it
+back. `occtoo languages replace` takes the whole list as JSON.
 
 ## Media
 
@@ -357,12 +383,27 @@ occtoo events types                                  # the event types, and what
 occtoo events schema source.updated                  # JSON Schema of the payload
 ```
 
-A durable destination hands out events in batches that have to be acknowledged:
+An event destination receives the events that match its filter: a webhook, an Azure Storage
+queue, an Azure Service Bus, or a durable consumer your own workers take events from. A
+destination is named by its id or its name.
 
 ```bash
-occtoo events destinations pull <ID> --ack           # print the next batch and acknowledge it
-occtoo events destinations pull <ID> --output json   # or take it, handle it, and then:
-occtoo events destinations ack <ID> <LEASE> <GENERATION>
+occtoo events destinations list
+occtoo events destinations create                    # prompts, or JSON through --file or stdin
+occtoo events destinations verify "Orders hook"      # a webhook delivers nothing until verified
+occtoo events destinations deliveries "Orders hook" --failed   # what did not arrive, and why
+occtoo events destinations pause "Orders hook"       # and: resume, edit, show, delete
+```
+
+The signing secret of a webhook is printed once, when it is created. A connection string is a
+secret: it is asked for without echo, or comes in the JSON, never as a flag.
+
+A durable consumer hands out events in batches that have to be acknowledged:
+
+```bash
+occtoo events destinations pull <DESTINATION> --ack           # print the next batch and acknowledge it
+occtoo events destinations pull <DESTINATION> --output json   # or take it, handle it, and then:
+occtoo events destinations ack <DESTINATION> <LEASE> <GENERATION>
 ```
 
 ## Demo data

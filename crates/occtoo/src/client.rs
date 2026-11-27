@@ -1,4 +1,5 @@
-use reqwest::{Method, RequestBuilder, Response, Url};
+use reqwest::header::CONTENT_LENGTH;
+use reqwest::{Body, Method, RequestBuilder, Response, Url};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -47,6 +48,27 @@ pub struct Client {
     trace_id: u128,
 }
 
+/// A file that is being fetched from file storage. Created by [`Client::download`].
+pub struct Download {
+    response: Response,
+}
+
+impl Download {
+    /// The size of the file in bytes, when file storage tells it.
+    pub fn size(&self) -> Option<u64> {
+        self.response.content_length()
+    }
+
+    /// The next piece of the file. `None` when all of it was read.
+    pub async fn next(&mut self) -> Result<Option<Vec<u8>>, Error> {
+        self.response
+            .chunk()
+            .await
+            .map(|piece| piece.map(|bytes| bytes.to_vec()))
+            .map_err(storage_not_reached)
+    }
+}
+
 #[derive(Deserialize)]
 struct Page<T> {
     items: Vec<T>,
@@ -84,29 +106,30 @@ impl Client {
         })
     }
 
-    /// Uploads `content` to a signed address the API handed out, such as
-    /// [`UploadLink::upload_url`](crate::UploadLink::upload_url). The bytes go straight to file
-    /// storage, and the credential is not sent along.
-    // ponytail: the whole file is in memory while it is sent. Stream it from disk if uploads of
-    // multi-gigabyte files become a use case.
-    pub async fn upload(&self, url: &str, content: Vec<u8>) -> Result<(), Error> {
+    /// Uploads `content`, which is `size` bytes long, to a signed address the API handed out,
+    /// such as [`UploadLink::upload_url`](crate::UploadLink::upload_url). The bytes go straight
+    /// to file storage, and the credential is not sent along.
+    ///
+    /// A [`Body`] made from an open file is read as it is sent, so the file never has to fit
+    /// in memory. File storage asks for the size up front.
+    pub async fn upload(&self, url: &str, content: Body, size: u64) -> Result<(), Error> {
         let request = self
             .http
             .put(url)
             .header("x-ms-blob-type", "BlockBlob")
+            .header(CONTENT_LENGTH, size)
             .body(content);
         self.storage(request).await.map(|_| ())
     }
 
-    /// Fetches the bytes behind a signed address the API handed out, such as
+    /// Starts fetching the file behind a signed address the API handed out, such as
     /// [`ConvertedImage::url`](crate::ConvertedImage::url). The credential is not sent along.
-    pub async fn download(&self, url: &str) -> Result<Vec<u8>, Error> {
+    /// The file is read piece by piece with [`Download::next`], so it never has to fit in
+    /// memory.
+    pub async fn download(&self, url: &str) -> Result<Download, Error> {
         self.storage(self.http.get(url))
-            .await?
-            .bytes()
             .await
-            .map(|bytes| bytes.to_vec())
-            .map_err(storage_not_reached)
+            .map(|response| Download { response })
     }
 
     async fn storage(&self, request: RequestBuilder) -> Result<Response, Error> {

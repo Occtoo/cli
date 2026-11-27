@@ -228,7 +228,7 @@ fn events_destinations_pull_ack_acknowledges_what_it_printed() {
     let server = MockServer::start();
     let pulled = server.mock(|when, then| {
         when.method(POST)
-            .path("/v1/event-destinations/dest-1/pull")
+            .path("/v1/event-destinations/0b2a7c7e-58d1-4b7e-9f0e-0c7b1f6f2a11/pull")
             .query_param("limit", "20")
             .query_param("visibility", "60")
             .query_param("workerId", "w1");
@@ -238,7 +238,7 @@ fn events_destinations_pull_ack_acknowledges_what_it_printed() {
     });
     let acknowledged = server.mock(|when, then| {
         when.method(POST)
-            .path("/v1/event-destinations/dest-1/acknowledge")
+            .path("/v1/event-destinations/0b2a7c7e-58d1-4b7e-9f0e-0c7b1f6f2a11/acknowledge")
             .json_body(json!({ "leaseId": "lease-1", "generation": 3, "status": "ok" }));
         then.status(200)
             .json_body(json!({ "status": "ok", "committed": "0001" }));
@@ -250,7 +250,7 @@ fn events_destinations_pull_ack_acknowledges_what_it_printed() {
             "events",
             "destinations",
             "pull",
-            "dest-1",
+            "0b2a7c7e-58d1-4b7e-9f0e-0c7b1f6f2a11",
             "--worker",
             "w1",
             "--ack",
@@ -272,13 +272,22 @@ fn events_destinations_pull_ack_acknowledges_what_it_printed() {
 fn events_destinations_pull_without_new_events_prints_nothing() {
     let server = MockServer::start();
     server.mock(|when, then| {
-        when.method(POST).path("/v1/event-destinations/dest-1/pull");
+        when.method(POST)
+            .path("/v1/event-destinations/0b2a7c7e-58d1-4b7e-9f0e-0c7b1f6f2a11/pull");
         then.status(204);
     });
 
-    let output = occtoo(&server, &["events", "destinations", "pull", "dest-1"])
-        .output()
-        .unwrap();
+    let output = occtoo(
+        &server,
+        &[
+            "events",
+            "destinations",
+            "pull",
+            "0b2a7c7e-58d1-4b7e-9f0e-0c7b1f6f2a11",
+        ],
+    )
+    .output()
+    .unwrap();
 
     assert!(output.status.success());
     assert!(output.stdout.is_empty());
@@ -290,7 +299,7 @@ fn events_destinations_ack_of_an_expired_batch_fails() {
     let server = MockServer::start();
     server.mock(|when, then| {
         when.method(POST)
-            .path("/v1/event-destinations/dest-1/acknowledge")
+            .path("/v1/event-destinations/0b2a7c7e-58d1-4b7e-9f0e-0c7b1f6f2a11/acknowledge")
             .json_body(json!({ "leaseId": "lease-1", "generation": 3, "status": "failed" }));
         then.status(200)
             .json_body(json!({ "status": "stale", "committed": "0001" }));
@@ -302,7 +311,7 @@ fn events_destinations_ack_of_an_expired_batch_fails() {
             "events",
             "destinations",
             "ack",
-            "dest-1",
+            "0b2a7c7e-58d1-4b7e-9f0e-0c7b1f6f2a11",
             "lease-1",
             "3",
             "--failed",
@@ -313,4 +322,179 @@ fn events_destinations_ack_of_an_expired_batch_fails() {
 
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("no longer yours"));
+}
+
+const DESTINATION: &str = "0b2a7c7e-58d1-4b7e-9f0e-0c7b1f6f2a11";
+
+fn destination(name: &str, kind: &str, status: &str) -> Value {
+    json!({
+        "id": DESTINATION,
+        "name": name,
+        "type": kind,
+        "status": status,
+        "filter": "type eq \"source.updated\"",
+        "target": "https://example.test/hook",
+        "startsAfterSequence": null,
+        "createdAt": "2026-11-20T10:15:30Z",
+        "updatedAt": "2026-11-20T10:15:30Z"
+    })
+}
+
+fn occtoo_with_input(server: &MockServer, args: &[&str], stdin: &str) -> std::process::Output {
+    use std::io::Write;
+    let mut child = occtoo(server, args).stdin(Stdio::piped()).spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn events_destinations_create_webhook_prints_the_secret_once_and_how_to_verify() {
+    let server = MockServer::start();
+    let created = server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/event-destinations")
+            .json_body(json!({
+                "name": "Orders hook",
+                "type": "Webhook",
+                "filter": "type eq \"source.updated\"",
+                "configuration": { "endpoint": "https://example.test/hook" }
+            }));
+        then.status(201).json_body(json!({
+            "eventDestination": destination("Orders hook", "Webhook", "PendingVerification"),
+            "signingSecret": "signing-value"
+        }));
+    });
+
+    let output = occtoo_with_input(
+        &server,
+        &["events", "destinations", "create"],
+        r#"{"name": "Orders hook", "type": "Webhook", "filter": "type eq \"source.updated\"",
+            "configuration": {"endpoint": "https://example.test/hook"}}"#,
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    created.assert();
+    assert!(stdout.contains("signing-value"), "{stdout}");
+    assert!(
+        stderr.contains(&format!("occtoo events destinations verify {DESTINATION}")),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn events_destinations_pause_finds_the_destination_by_its_name() {
+    let server = MockServer::start();
+    let listed = server.mock(|when, then| {
+        when.method(GET).path("/v1/event-destinations");
+        then.status(200).json_body(json!({
+            "items": [destination("Orders hook", "Webhook", "Active")],
+            "after": null,
+            "totalCount": null
+        }));
+    });
+    let paused = server.mock(|when, then| {
+        when.method(POST)
+            .path(format!("/v1/event-destinations/{DESTINATION}/pause"));
+        then.status(200)
+            .json_body(destination("Orders hook", "Webhook", "Paused"));
+    });
+
+    let by_name = occtoo(&server, &["events", "destinations", "pause", "orders hook"])
+        .output()
+        .unwrap();
+    let unknown = occtoo(&server, &["events", "destinations", "pause", "nope"])
+        .output()
+        .unwrap();
+
+    assert!(
+        by_name.status.success(),
+        "{}",
+        String::from_utf8_lossy(&by_name.stderr)
+    );
+    listed.assert_calls(2);
+    paused.assert_calls(1);
+    assert!(String::from_utf8_lossy(&by_name.stdout).contains("Paused"));
+    assert!(!unknown.status.success());
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("occtoo events destinations list"));
+}
+
+#[test]
+fn events_destinations_deliveries_failed_keeps_only_what_did_not_arrive() {
+    let server = MockServer::start();
+    let delivery = |sequence: &str, status: &str, error: Value| {
+        json!({
+            "id": "5d1f5f0c-6b0a-4c1e-9a53-0d5f3f1f2a10",
+            "eventSource": "occtoo",
+            "eventType": "source.updated",
+            "eventId": "5d1f5f0c-6b0a-4c1e-9a53-0d5f3f1f2a11",
+            "sequence": sequence,
+            "status": status,
+            "attemptCount": 3,
+            "lastResponseStatus": 503,
+            "lastError": error,
+            "createdAt": "2026-11-20T10:15:30Z",
+            "deliveredAt": null
+        })
+    };
+    server.mock(|when, then| {
+        when.method(GET)
+            .path(format!("/v1/event-destinations/{DESTINATION}/deliveries"));
+        then.status(200).json_body(json!({
+            "items": [
+                delivery("0001", "Delivered", Value::Null),
+                delivery("0002", "DeadLettered", json!("Service Unavailable"))
+            ],
+            "after": null,
+            "totalCount": null
+        }));
+    });
+
+    let output = occtoo(
+        &server,
+        &[
+            "events",
+            "destinations",
+            "deliveries",
+            DESTINATION,
+            "--failed",
+        ],
+    )
+    .output()
+    .unwrap();
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
+    assert!(
+        stdout.contains("0002") && stdout.contains("503 Service Unavailable"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("0001"), "{stdout}");
+}
+
+#[test]
+fn events_destinations_delete_needs_yes_without_a_terminal() {
+    let server = MockServer::start();
+    let deleted = server.mock(|when, then| {
+        when.method(DELETE)
+            .path(format!("/v1/event-destinations/{DESTINATION}"));
+        then.status(204);
+    });
+    let arguments = ["events", "destinations", "delete", DESTINATION];
+
+    let refused = occtoo(&server, &arguments).output().unwrap();
+    assert!(!refused.status.success());
+    deleted.assert_calls(0);
+
+    let done = occtoo(&server, &[&arguments[..], &["--yes"]].concat())
+        .output()
+        .unwrap();
+    assert!(done.status.success());
+    deleted.assert_calls(1);
 }

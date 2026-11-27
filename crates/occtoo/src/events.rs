@@ -5,6 +5,7 @@ use reqwest::{Method, Response, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::client::NoFilter;
 use crate::{Client, Error};
 
 const SERVICE: &str = "the Occtoo event stream";
@@ -138,6 +139,171 @@ pub struct Acknowledged {
     pub committed: String,
 }
 
+/// How events reach an event destination.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EventDestinationType {
+    /// Posted to an HTTPS address.
+    Webhook,
+    /// Put on an Azure Storage queue.
+    AzureStorageQueue,
+    /// Sent to an Azure Service Bus queue or topic.
+    AzureServiceBus,
+    /// Kept for the organization's own workers to take, with
+    /// [`Client::pull_destination_events`].
+    DurableConsumer,
+    /// A type this version of the library does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Where an event destination stands. Only an active one receives events.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EventDestinationStatus {
+    /// A webhook that waits for [`Client::verify_event_destination`].
+    PendingVerification,
+    /// Receives events.
+    Active,
+    /// Paused by a person.
+    Paused,
+    /// Switched off.
+    Disabled,
+    /// Deleted.
+    Deleted,
+    /// A status this version of the library does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A channel that receives the events of the organization that match its filter.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventDestination {
+    /// Identifier of the destination.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// How events reach it.
+    #[serde(rename = "type")]
+    pub kind: EventDestinationType,
+    /// Where it stands.
+    pub status: EventDestinationStatus,
+    /// The filter events have to match, as it is stored.
+    pub filter: String,
+    /// The address events are pushed to, without credentials. `None` for a durable consumer.
+    pub target: Option<String>,
+    /// Only events after this sequence are delivered.
+    pub starts_after_sequence: Option<String>,
+    /// When it was created, as an RFC 3339 timestamp.
+    pub created_at: String,
+    /// When it was last changed, as an RFC 3339 timestamp.
+    pub updated_at: String,
+}
+
+/// The settings of an event destination: only the fields of its type. A connection string is
+/// a secret.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EventDestinationSettings {
+    /// Webhook: the HTTPS address events are posted to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    /// Azure Storage Queue and Azure Service Bus: the connection string. It is never returned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_string: Option<String>,
+    /// Azure Storage Queue: name of the queue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_name: Option<String>,
+    /// Azure Service Bus: name of the queue or topic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity_name: Option<String>,
+}
+
+/// An event destination to create.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewEventDestination {
+    /// Display name, 1 to 200 characters.
+    pub name: String,
+    /// How events reach it. Cannot be changed later.
+    #[serde(rename = "type")]
+    pub kind: EventDestinationType,
+    /// The filter events have to match. Every branch of it names a `type`.
+    pub filter: String,
+    /// The settings of the type. A durable consumer takes none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configuration: Option<EventDestinationSettings>,
+}
+
+/// Changes to an event destination. A field left as `None` stays as it is.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EventDestinationChanges {
+    /// New display name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// New filter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
+    /// New settings of the type of the destination.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configuration: Option<EventDestinationSettings>,
+}
+
+/// A new event destination together with the secret of a webhook, which is returned this once
+/// only.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatedEventDestination {
+    /// The destination.
+    pub event_destination: EventDestination,
+    /// Webhook only: the secret that signs each request.
+    pub signing_secret: Option<String>,
+}
+
+/// How far the delivery of one event is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EventDeliveryStatus {
+    /// Attempts remain.
+    Pending,
+    /// The target accepted the event.
+    Delivered,
+    /// Every attempt failed.
+    DeadLettered,
+    /// Cancelled, for example because the destination was paused.
+    Cancelled,
+    /// A status this version of the library does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// One event sent to one destination that events are pushed to.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventDelivery {
+    /// Identifier of the delivery, the same across retries.
+    pub id: String,
+    /// [`Event::source`] of the event.
+    pub event_source: String,
+    /// [`Event::kind`] of the event.
+    pub event_type: String,
+    /// [`Event::id`] of the event.
+    pub event_id: String,
+    /// [`Event::sequence`] of the event.
+    pub sequence: String,
+    /// How far the delivery is.
+    pub status: EventDeliveryStatus,
+    /// The number of attempts so far.
+    pub attempt_count: u32,
+    /// HTTP status of the last attempt, when the target answered with one.
+    pub last_response_status: Option<u16>,
+    /// Error of the last failed attempt.
+    pub last_error: Option<String>,
+    /// When the delivery was created, as an RFC 3339 timestamp.
+    pub created_at: String,
+    /// When the target accepted the event, as an RFC 3339 timestamp.
+    pub delivered_at: Option<String>,
+}
+
 #[derive(Serialize)]
 struct EventsQuery<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -239,6 +405,87 @@ impl Client {
     pub async fn event_schema(&self, kind: &str, version: &str) -> Result<Value, Error> {
         let segments = ["v1", "events", "schemas", kind, version];
         self.json(self.request(Method::GET, &segments)).await
+    }
+
+    /// Lists the event destinations by name, at most `max` of them.
+    pub async fn list_event_destinations(
+        &self,
+        max: usize,
+    ) -> Result<Vec<EventDestination>, Error> {
+        self.pages(&["v1", "event-destinations"], &NoFilter {}, max)
+            .await
+    }
+
+    /// Reads one event destination. Secrets are never returned.
+    pub async fn event_destination(&self, id: &str) -> Result<EventDestination, Error> {
+        self.json(self.request(Method::GET, &["v1", "event-destinations", id]))
+            .await
+    }
+
+    /// Creates an event destination. Only events that happen after it is active are delivered.
+    /// A webhook delivers nothing until [`Client::verify_event_destination`] succeeds, and its
+    /// signing secret is in the answer, which cannot be read again.
+    pub async fn create_event_destination(
+        &self,
+        destination: &NewEventDestination,
+    ) -> Result<CreatedEventDestination, Error> {
+        self.json(
+            self.request(Method::POST, &["v1", "event-destinations"])
+                .json(destination),
+        )
+        .await
+    }
+
+    /// Changes the name, filter or settings of an event destination. A new webhook address
+    /// has to be verified again.
+    pub async fn update_event_destination(
+        &self,
+        id: &str,
+        changes: &EventDestinationChanges,
+    ) -> Result<EventDestination, Error> {
+        self.json(
+            self.request(Method::PATCH, &["v1", "event-destinations", id])
+                .json(changes),
+        )
+        .await
+    }
+
+    /// Deletes an event destination and cancels its pending deliveries.
+    pub async fn delete_event_destination(&self, id: &str) -> Result<(), Error> {
+        self.send(self.request(Method::DELETE, &["v1", "event-destinations", id]))
+            .await
+            .map(|_| ())
+    }
+
+    /// Lists the recent deliveries of a destination that events are pushed to, newest first,
+    /// at most `max`. Delivered ones are kept for an hour, failed ones for seven days.
+    pub async fn list_event_deliveries(
+        &self,
+        destination_id: &str,
+        max: usize,
+    ) -> Result<Vec<EventDelivery>, Error> {
+        let segments = ["v1", "event-destinations", destination_id, "deliveries"];
+        self.pages(&segments, &NoFilter {}, max).await
+    }
+
+    /// Asks the address of a webhook whether it accepts events from Occtoo, and makes the
+    /// webhook active when it does.
+    pub async fn verify_event_destination(&self, id: &str) -> Result<EventDestination, Error> {
+        self.json(self.request(Method::POST, &["v1", "event-destinations", id, "verify"]))
+            .await
+    }
+
+    /// Stops delivery to an active event destination. Pending deliveries are cancelled.
+    pub async fn pause_event_destination(&self, id: &str) -> Result<EventDestination, Error> {
+        self.json(self.request(Method::POST, &["v1", "event-destinations", id, "pause"]))
+            .await
+    }
+
+    /// Starts delivery to a paused event destination again. A destination that events are
+    /// pushed to skips what happened while it was paused.
+    pub async fn resume_event_destination(&self, id: &str) -> Result<EventDestination, Error> {
+        self.json(self.request(Method::POST, &["v1", "event-destinations", id, "resume"]))
+            .await
     }
 
     /// Takes the next events of a durable destination for one worker, at most `limit`. `None`

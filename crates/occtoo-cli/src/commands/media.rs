@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand, ValueEnum};
 use comfy_table::Table;
 use occtoo::{
-    AssetState, Client, Conversion, ConversionMode, ConversionParameters, ConversionPreset,
+    AssetState, Body, Client, Conversion, ConversionMode, ConversionParameters, ConversionPreset,
     ConversionPresetSettings, ImageConversion, ImageFormat, NewConversionPreset,
 };
 use serde::{Deserialize, Serialize};
@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use super::auth;
 use crate::Endpoints;
 use crate::input::{confirmed, json_input};
-use crate::output::{Output, print_json, short_time, table};
+use crate::output::{Output, print_json, save, short_time, table};
 use crate::upload::KeyFrom;
 
 mod upload;
@@ -458,26 +458,25 @@ async fn convert(
         .file_name()
         .and_then(|name| name.to_str())
         .with_context(|| format!("`{}` has no usable file name", file.display()))?;
-    let content =
-        std::fs::read(file).with_context(|| format!("could not read `{}`", file.display()))?;
+    let size = std::fs::metadata(file)
+        .with_context(|| format!("could not read `{}`", file.display()))?
+        .len();
     let folder = out
         .or_else(|| file.parent())
         .filter(|folder| !folder.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let client = auth::client(endpoints).await?;
     let conversion = client.start_image_conversion(filename).await?;
-    if content.len() as u64 >= conversion.max_file_size {
+    if size >= conversion.max_file_size {
         bail!(
-            "`{}` is {} bytes; an image to convert must be smaller than {} bytes",
+            "`{}` is {size} bytes; an image to convert must be smaller than {} bytes",
             file.display(),
-            content.len(),
             conversion.max_file_size
         );
     }
     let spinner = cliclack::spinner();
     spinner.start("Converting");
-    let saved = match convert_each(&client, &conversion, content, file, folder, &conversions).await
-    {
+    let saved = match convert_each(&client, &conversion, file, folder, &conversions).await {
         Ok(saved) => saved,
         Err(error) => {
             spinner.error("Conversion failed");
@@ -494,23 +493,30 @@ async fn convert(
     }
 }
 
+/// Sends the file at `path` to a signed address. It is read as it is sent, so it never has to
+/// fit in memory.
+async fn send_file(client: &Client, path: &Path, url: &str) -> Result<()> {
+    let unreadable = || format!("could not read `{}`", path.display());
+    let file = tokio::fs::File::open(path).await.with_context(unreadable)?;
+    let size = file.metadata().await.with_context(unreadable)?.len();
+    client.upload(url, Body::from(file), size).await?;
+    Ok(())
+}
+
 /// Uploads the original once, then converts and saves it once per conversion.
 async fn convert_each(
     client: &Client,
     conversion: &ImageConversion,
-    content: Vec<u8>,
     file: &Path,
     folder: &Path,
     conversions: &[(String, Conversion)],
 ) -> Result<Vec<Saved>> {
-    client.upload(&conversion.upload_url, content).await?;
+    send_file(client, file, &conversion.upload_url).await?;
     let mut saved: Vec<Saved> = Vec::new();
     for (name, how) in conversions {
         let converted = client.convert_image(&conversion.id, how).await?;
         let path = folder.join(result_name(file, name, &converted.filename));
-        let bytes = client.download(&converted.url).await?;
-        std::fs::write(&path, bytes)
-            .with_context(|| format!("could not write `{}`", path.display()))?;
+        save(client.download(&converted.url).await?, &path).await?;
         saved.push(Saved {
             conversion: name.clone(),
             path: path.display().to_string(),
