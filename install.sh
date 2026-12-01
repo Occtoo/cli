@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs the Occtoo CLI on macOS or Linux from its GitHub releases:
 #
-#   curl -fsSL https://raw.githubusercontent.com/Occtoo/cli/main/install.sh | sh
+#   curl -fsSL https://get.occtoo.com | sh
 #
 # OCCTOO_VERSION picks a release, for example v0.1.0; the latest one by default.
 # OCCTOO_INSTALL_DIR picks where `occtoo` goes; ~/.occtoo/bin by default.

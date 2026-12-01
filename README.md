@@ -7,13 +7,13 @@ Official command-line interface for [Occtoo](https://occtoo.com).
 macOS and Linux:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Occtoo/cli/main/install.sh | sh
+curl -fsSL https://get.occtoo.com | sh
 ```
 
 Windows (PowerShell):
 
 ```powershell
-irm https://raw.githubusercontent.com/Occtoo/cli/main/install.ps1 | iex
+irm https://get.occtoo.com/install.ps1 | iex
 ```
 
 The script downloads the latest release for your platform, checks it against its SHA-256, and puts

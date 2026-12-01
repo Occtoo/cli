@@ -1,6 +1,6 @@
 # Installs the Occtoo CLI on Windows from its GitHub releases:
 #
-#   irm https://raw.githubusercontent.com/Occtoo/cli/main/install.ps1 | iex
+#   irm https://get.occtoo.com/install.ps1 | iex
 #
 # OCCTOO_VERSION picks a release, for example v0.1.0; the latest one by default.
 # OCCTOO_INSTALL_DIR picks where occtoo.exe goes; %USERPROFILE%\.occtoo\bin by default.
