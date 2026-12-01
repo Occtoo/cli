@@ -47,6 +47,8 @@ pub enum AssetStatus {
     Initialized,
     /// The file is stored and has a public address.
     Completed,
+    /// The file could not be processed.
+    Failed,
     /// A status this version of the library does not know.
     #[serde(other)]
     Unknown,
@@ -129,6 +131,9 @@ impl Client {
 
     /// Confirms uploaded files, which stores them and gives them a public address. Each asset
     /// carries the filename it was registered under. At most 50 assets per call.
+    ///
+    /// Occtoo processes a confirmed file in the background: [`Client::asset_states`] reads
+    /// [`AssetStatus::Initialized`] until it is done.
     pub async fn complete_assets(
         &self,
         source_id: &str,

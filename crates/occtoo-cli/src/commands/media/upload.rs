@@ -1,11 +1,13 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use comfy_table::Table;
 use futures_util::StreamExt;
 use occtoo::{
-    AssetState, Client, EntryValue, NewAsset, SourceEntry, SourceFilter, SourceFolder, SourceType,
+    AssetState, AssetStatus, Client, EntryValue, NewAsset, SourceEntry, SourceFilter, SourceFolder,
+    SourceType,
 };
 use serde::Serialize;
 
@@ -26,6 +28,13 @@ const FOLDER_LIMIT: usize = 5000;
 const PROPERTY_LIMIT: usize = 1000;
 /// The API takes this many entries when setting properties without a file.
 const VALUES_BATCH: usize = 500;
+/// How long to wait for Occtoo to process uploaded files before leaving them to finish alone.
+const PROCESSING_LIMIT: Duration = Duration::from_secs(300);
+/// The first pause between two looks at the uploaded files; it doubles up to `POLL_MAX`.
+const POLL_START: Duration = Duration::from_millis(500);
+const POLL_MAX: Duration = Duration::from_secs(5);
+/// The widest a file name, value or address is shown in a table; `--output json` has them whole.
+const CELL_WIDTH: usize = 40;
 
 /// How to upload, apart from which files.
 pub(super) struct Job<'a> {
@@ -320,24 +329,98 @@ pub(super) async fn upload_all(
             }
         }
     }
-    let outcomes: Vec<Outcome> = skipped.chain(sent).collect();
-    let failed = outcomes
+    let stored: Vec<String> = sent
         .iter()
-        .filter(|outcome| outcome.error.is_some())
-        .count();
-    progress.stop(format!(
-        "{} uploaded, {} skipped, {failed} failed",
-        pending.len() - failed,
-        outcomes.len() - pending.len()
-    ));
+        .filter(|outcome| outcome.error.is_none())
+        .map(|outcome| outcome.key.clone())
+        .collect();
+    progress.stop(format!("Sent {} of {} files", stored.len(), pending.len()));
+    let done = match stored.is_empty() {
+        true => BTreeMap::new(),
+        false => processed(&client, &source_id, &stored).await,
+    };
+    let outcomes: Vec<Outcome> = skipped.chain(settled(sent, &done)).collect();
+    let count = |status: &str| {
+        outcomes
+            .iter()
+            .filter(|outcome| outcome.status == status)
+            .count()
+    };
+    let (failed, processing) = (count("failed"), count("processing"));
     match output {
         Some(Output::Json) => print_json(&outcomes)?,
         _ => println!("{}", outcomes_table(&outcomes)),
+    }
+    if processing > 0 {
+        eprintln!(
+            "{processing} files are still being processed: `occtoo media show {source_id} <KEY>` \
+             tells when they are ready."
+        );
     }
     if failed > 0 {
         bail!("{failed} of {} files could not be uploaded", outcomes.len());
     }
     Ok(())
+}
+
+/// Waits until Occtoo has processed the files behind `keys`, and gives the state of each one
+/// that is done: completed or failed. A file that is not done in time is left out.
+async fn processed(
+    client: &Client,
+    source_id: &str,
+    keys: &[String],
+) -> BTreeMap<String, AssetState> {
+    let spinner = cliclack::spinner();
+    spinner.start(format!(
+        "Waiting for Occtoo to process {} files",
+        keys.len()
+    ));
+    let deadline = Instant::now() + PROCESSING_LIMIT;
+    let mut done: BTreeMap<String, AssetState> = BTreeMap::new();
+    let mut pause = POLL_START;
+    while done.len() < keys.len() && Instant::now() < deadline {
+        tokio::time::sleep(pause).await;
+        pause = (pause * 2).min(POLL_MAX);
+        let waiting: Vec<String> = keys
+            .iter()
+            .filter(|key| !done.contains_key(*key))
+            .cloned()
+            .collect();
+        for batch in waiting.chunks(KEY_BATCH) {
+            match client.asset_states(source_id, batch).await {
+                Ok(states) => done.extend(states.into_iter().filter(|(_, state)| {
+                    matches!(state.status, AssetStatus::Completed | AssetStatus::Failed)
+                })),
+                Err(error) => {
+                    // The files are stored; only knowing when they are processed is lost.
+                    spinner.error(format!("Stopped waiting: {error}"));
+                    return done;
+                }
+            }
+        }
+    }
+    spinner.stop(format!("Processed {} of {} files", done.len(), keys.len()));
+    done
+}
+
+/// The outcomes of the files that were sent, once Occtoo is done with them: a file it could not
+/// process has failed, and one it has not finished is still processing.
+fn settled(sent: Vec<Outcome>, done: &BTreeMap<String, AssetState>) -> Vec<Outcome> {
+    sent.into_iter()
+        .map(|outcome| match (&outcome.error, done.get(&outcome.key)) {
+            (Some(_), _) => outcome,
+            (None, Some(state)) if state.status == AssetStatus::Failed => Outcome {
+                status: "failed",
+                error: Some("Occtoo could not process the file".to_owned()),
+                ..outcome
+            },
+            (None, Some(_)) => outcome,
+            (None, None) => Outcome {
+                status: "processing",
+                ..outcome
+            },
+        })
+        .collect()
 }
 
 /// The folders the uploads go into that the source does not have yet, as the names that lead
@@ -567,15 +650,19 @@ fn print_plan(
         let properties = row
             .properties
             .iter()
-            .map(|value| match &value.language {
-                Some(language) => {
-                    format!("{}({language}) = {}", value.id, value_text(&value.value))
-                }
-                None => format!("{} = {}", value.id, value_text(&value.value)),
+            .map(|value| {
+                let text = match &value.language {
+                    Some(language) => {
+                        format!("{}({language}) = {}", value.id, value_text(&value.value))
+                    }
+                    None => format!("{} = {}", value.id, value_text(&value.value)),
+                };
+                console::truncate_str(&text, CELL_WIDTH, "…").into_owned()
             })
             .collect::<Vec<_>>()
             .join("\n");
-        [&row.key, &row.file, &row.folder, row.action, &properties]
+        let file = ending(&row.file);
+        [&row.key, &file, &row.folder, row.action, &properties]
             .into_iter()
             .take(titles.len())
             .map(str::to_owned)
@@ -591,13 +678,75 @@ fn outcomes_table(outcomes: &[Outcome]) -> Table {
     table.add_rows(outcomes.iter().map(|outcome| {
         vec![
             outcome.key.clone(),
-            outcome.file.clone(),
+            ending(&outcome.file),
             match &outcome.error {
                 Some(error) => format!("failed: {error}"),
                 None => outcome.status.to_owned(),
             },
-            outcome.public_url.clone().unwrap_or_default(),
+            ending(outcome.public_url.as_deref().unwrap_or_default()),
         ]
     }));
     table
+}
+
+/// The end of a path or address, which is where it tells files apart, cut to `CELL_WIDTH`.
+fn ending(text: &str) -> String {
+    let length = text.chars().count();
+    match length > CELL_WIDTH {
+        true => {
+            let kept: String = text.chars().skip(length - CELL_WIDTH + 1).collect();
+            format!("…{kept}")
+        }
+        false => text.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn outcome(key: &str) -> Outcome {
+        Outcome {
+            key: key.to_owned(),
+            file: format!("{key}.jpg"),
+            status: "uploaded",
+            public_url: None,
+            error: None,
+        }
+    }
+
+    fn state(status: AssetStatus) -> AssetState {
+        AssetState {
+            status,
+            filename: None,
+            mime_type: None,
+            size: None,
+            public_url: None,
+        }
+    }
+
+    #[test]
+    fn settled_failed_processing_fails_and_unfinished_is_processing() {
+        let done = BTreeMap::from([
+            ("a".to_owned(), state(AssetStatus::Completed)),
+            ("b".to_owned(), state(AssetStatus::Failed)),
+        ]);
+
+        let settled = settled(vec![outcome("a"), outcome("b"), outcome("c")], &done);
+
+        let statuses: Vec<&str> = settled.iter().map(|outcome| outcome.status).collect();
+        assert_eq!(statuses, ["uploaded", "failed", "processing"]);
+        assert!(settled[1].error.is_some());
+    }
+
+    #[test]
+    fn ending_long_text_keeps_its_end() {
+        let url = format!("https://cdn.example.test/{}/hero.jpg", "x".repeat(60));
+
+        let shown = ending(&url);
+
+        assert_eq!(shown.chars().count(), CELL_WIDTH);
+        assert!(shown.starts_with('…') && shown.ends_with("xx/hero.jpg"));
+        assert_eq!(ending("hero.jpg"), "hero.jpg");
+    }
 }

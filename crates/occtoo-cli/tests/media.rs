@@ -2,13 +2,16 @@
 
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
+use httpmock::Mock;
 use httpmock::prelude::*;
 use serde_json::{Value, json};
 
-/// Runs `occtoo` with an API key against `server`, with no terminal.
-fn occtoo(server: &MockServer, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_occtoo"))
+/// `occtoo` with an API key against `server`, with no terminal.
+fn command(server: &MockServer, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_occtoo"));
+    command
         .args(args)
         .env("OCCTOO_API_URL", server.base_url())
         .env("OCCTOO_API_KEY", "key")
@@ -16,9 +19,46 @@ fn occtoo(server: &MockServer, args: &[&str]) -> Output {
         .env_remove("OCCTOO_CLIENT_SECRET")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .unwrap()
+        .stderr(Stdio::piped());
+    command
+}
+
+/// Runs `occtoo` with an API key against `server`, with no terminal.
+fn occtoo(server: &MockServer, args: &[&str]) -> Output {
+    command(server, args).output().unwrap()
+}
+
+/// Runs an upload, and once `confirmed` is called answers the state of the assets with
+/// `processed` instead of what `before` answers, as Occtoo does once it has processed the files.
+fn occtoo_processed(
+    server: &MockServer,
+    args: &[&str],
+    confirmed: &Mock,
+    mut before: Mock,
+    processed: Value,
+) -> Output {
+    let child = command(server, args).spawn().unwrap();
+    let started = Instant::now();
+    while confirmed.calls() == 0 && started.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    before.delete();
+    server.mock(|when, then| {
+        when.method(GET).path("/v1/assets/images");
+        then.status(200).json_body(processed);
+    });
+    child.wait_with_output().unwrap()
+}
+
+/// The state of an asset that Occtoo has stored and processed.
+fn completed(filename: &str, size: u64) -> Value {
+    json!({
+        "status": "Completed",
+        "filename": filename,
+        "mimeType": "image/jpeg",
+        "size": size,
+        "publicUrl": format!("https://cdn.example.test/{filename}")
+    })
 }
 
 fn stdout_json(output: &Output) -> Value {
@@ -86,7 +126,7 @@ fn media_upload_folder_mirrors_folders_skips_what_is_stored_and_confirms() {
             folder("f-shoes", Some("f-photos"), "Shoes"),
         ]),
     );
-    server.mock(|when, then| {
+    let states = server.mock(|when, then| {
         when.method(GET)
             .path("/v1/assets/images")
             .query_param("key", "hero")
@@ -133,7 +173,7 @@ fn media_upload_folder_mirrors_folders_skips_what_is_stored_and_confirms() {
             .json_body(json!({ "completed": { "front": stored("front.jpg", 5) }, "failed": {} }));
     });
 
-    let output = occtoo(
+    let output = occtoo_processed(
         &server,
         &[
             "media",
@@ -144,6 +184,9 @@ fn media_upload_folder_mirrors_folders_skips_what_is_stored_and_confirms() {
             "--output",
             "json",
         ],
+        &confirmed,
+        states,
+        json!({ "front": completed("front.jpg", 5) }),
     );
 
     let outcomes = stdout_json(&output);
@@ -183,7 +226,7 @@ fn media_upload_creates_the_folders_the_source_does_not_have() {
         then.status(201)
             .json_body(folder("f-shoes", Some("f-photos"), "shoes"));
     });
-    server.mock(|when, then| {
+    let states = server.mock(|when, then| {
         when.method(GET).path("/v1/assets/images");
         then.status(200).json_body(json!({}));
     });
@@ -208,7 +251,7 @@ fn media_upload_creates_the_folders_the_source_does_not_have() {
         when.method(PUT).path_prefix("/blob/");
         then.status(201);
     });
-    server.mock(|when, then| {
+    let confirmed = server.mock(|when, then| {
         when.method(POST).path("/v1/assets/images/complete");
         then.status(200).json_body(json!({
             "completed": { "hero": stored("hero.jpg", 4), "front": stored("front.jpg", 5) },
@@ -230,7 +273,13 @@ fn media_upload_creates_the_folders_the_source_does_not_have() {
     );
     created_photos.assert_calls(0);
 
-    let output = occtoo(&server, &[&arguments[..], &["--output", "json"]].concat());
+    let output = occtoo_processed(
+        &server,
+        &[&arguments[..], &["--output", "json"]].concat(),
+        &confirmed,
+        states,
+        json!({ "hero": completed("hero.jpg", 4), "front": completed("front.jpg", 5) }),
+    );
 
     let outcomes = stdout_json(&output);
     created_photos.assert();
@@ -442,7 +491,7 @@ fn media_upload_metadata_sets_properties_keys_and_describes_stored_files_too() {
     .unwrap();
     folders(&server, json!([folder("root", None, "Images")]));
     properties(&server);
-    server.mock(|when, then| {
+    let states = server.mock(|when, then| {
         when.method(GET).path("/v1/assets/images");
         then.status(200).json_body(json!({
             "hero": {
@@ -501,7 +550,7 @@ fn media_upload_metadata_sets_properties_keys_and_describes_stored_files_too() {
         );
     });
 
-    let output = occtoo(
+    let output = occtoo_processed(
         &server,
         &[
             "media",
@@ -517,6 +566,9 @@ fn media_upload_metadata_sets_properties_keys_and_describes_stored_files_too() {
             "--output",
             "json",
         ],
+        &confirmed,
+        states,
+        json!({ "sku-1-front": completed("front.jpg", 5) }),
     );
 
     let outcomes = stdout_json(&output);
