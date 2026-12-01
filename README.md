@@ -4,20 +4,25 @@ Official command-line interface for [Occtoo](https://occtoo.com).
 
 ## Install
 
-Download the archive for your platform from the
-[latest release](https://github.com/Occtoo/cli/releases/latest) and put `occtoo` on your `PATH`.
-On macOS and Linux this does both:
+macOS and Linux:
 
 ```bash
-# macOS on Apple silicon; for others use x86_64-apple-darwin, x86_64-unknown-linux-musl or
-# aarch64-unknown-linux-musl
-curl -fsSL https://github.com/Occtoo/cli/releases/latest/download/occtoo-aarch64-apple-darwin.tar.gz \
-  | sudo tar -xz -C /usr/local/bin occtoo
-occtoo --version
+curl -fsSL https://raw.githubusercontent.com/Occtoo/cli/main/install.sh | sh
 ```
 
-On Windows, download `occtoo-x86_64-pc-windows-msvc.zip` and put `occtoo.exe` in a folder on your
-`PATH`. Every archive has a `.sha256` file next to it to check the download.
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/Occtoo/cli/main/install.ps1 | iex
+```
+
+The script downloads the latest release for your platform, checks it against its SHA-256, and puts
+`occtoo` in `~/.occtoo/bin` (`%USERPROFILE%\.occtoo\bin` on Windows). Set `OCCTOO_VERSION` (for
+example `v0.1.0`) for another release and `OCCTOO_INSTALL_DIR` for another folder. Running it again
+updates the CLI.
+
+The archives are also on the [releases page](https://github.com/Occtoo/cli/releases/latest), to
+download by hand.
 
 ## Build from source
 
