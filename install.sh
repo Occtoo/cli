@@ -5,6 +5,7 @@
 #
 # OCCTOO_VERSION picks a release, for example v0.1.0; the latest one by default.
 # OCCTOO_INSTALL_DIR picks where `occtoo` goes; ~/.occtoo/bin by default.
+# The folder is added to PATH in the startup file of your shell.
 
 set -eu
 
@@ -13,6 +14,13 @@ main() {
     releases=https://github.com/Occtoo/cli/releases
     version=${OCCTOO_VERSION:-latest}
     directory=${OCCTOO_INSTALL_DIR:-$HOME/.occtoo/bin}
+
+    if [ -t 2 ] && [ -z "${NO_COLOR:-}" ]; then
+        bold=$(printf '\033[1m') dim=$(printf '\033[2m') green=$(printf '\033[32m')
+        cyan=$(printf '\033[36m') reset=$(printf '\033[0m')
+    else
+        bold='' dim='' green='' cyan='' reset=''
+    fi
 
     case "$(uname -s)" in
         Darwin) system=apple-darwin ;;
@@ -34,32 +42,65 @@ main() {
     temporary=$(mktemp -d)
     trap 'rm -rf "$temporary"' EXIT
 
-    echo "Downloading $archive ($version)" >&2
+    say ""
+    say "✨ ${bold}Installing the Occtoo CLI${reset} ${dim}($version)${reset}"
+    say ""
     curl -fsSL -o "$temporary/$archive" "$from/$archive" ||
         fail "could not download $from/$archive"
     curl -fsSL -o "$temporary/$archive.sha256" "$from/$archive.sha256" ||
         fail "could not download $from/$archive.sha256"
+    step "Downloaded $archive"
     (cd "$temporary" && check "$archive.sha256") ||
         fail "the download does not match its checksum: try again"
+    step "Checked it against its SHA-256"
 
     tar -xzf "$temporary/$archive" -C "$temporary" occtoo
     mkdir -p "$directory"
     mv "$temporary/occtoo" "$directory/occtoo"
     chmod +x "$directory/occtoo"
-    echo "Installed $("$directory/occtoo" --version) to $directory/occtoo" >&2
+    step "Installed $("$directory/occtoo" --version) to $(short "$directory/occtoo")"
 
     case ":$PATH:" in
-        *":$directory:"*) ;;
+        *":$directory:"*) ready=yes ;;
         *)
-            echo "" >&2
-            echo "Add it to your PATH, for example in $(profile):" >&2
-            echo "  export PATH=\"$directory:\$PATH\"" >&2
+            ready=no
+            startup=$(startup_file)
+            if grep -qsF "$directory" "$startup"; then
+                step "$(short "$directory") is already on PATH in $(short "$startup")"
+            else
+                mkdir -p "$(dirname "$startup")"
+                printf '\n# Occtoo CLI\n%s\n' "$(path_line)" >> "$startup"
+                step "Added $(short "$directory") to PATH in $(short "$startup")"
+            fi
             ;;
     esac
+
+    say ""
+    say "🎉 ${bold}Done!${reset}"
+    if [ "$ready" = no ]; then
+        say ""
+        say "   Open a new terminal, or run this to use occtoo in this one:"
+        say "     ${cyan}exec \$SHELL${reset}"
+    fi
+    say ""
+    say "   Get started:"
+    say "     ${cyan}occtoo auth login${reset}    ${dim}# sign in to your organization${reset}"
+    say "     ${cyan}occtoo --help${reset}        ${dim}# see what it can do${reset}"
+    say ""
+    say "   📖 ${dim}https://docs.occtoo.com/cli/overview${reset}"
+    say ""
+}
+
+say() {
+    printf '%s\n' "$1" >&2
+}
+
+step() {
+    say "   ${green}✓${reset} $1"
 }
 
 fail() {
-    echo "occtoo: $1" >&2
+    say "❌ occtoo: $1"
     exit 1
 }
 
@@ -71,13 +112,34 @@ check() {
     fi
 }
 
-# The startup file of the user's shell.
-profile() {
+# A path with the home folder written as ~.
+short() {
+    case "$1" in
+        "$HOME"/*) printf '~%s' "${1#"$HOME"}" ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+
+# The file the user's shell reads when it starts.
+startup_file() {
     case "${SHELL:-}" in
-        */zsh) echo "~/.zshrc" ;;
-        */bash) echo "~/.bashrc" ;;
-        */fish) echo "~/.config/fish/config.fish (fish_add_path instead of export)" ;;
-        *) echo "~/.profile" ;;
+        */zsh) printf '%s' "${ZDOTDIR:-$HOME}/.zshrc" ;;
+        */bash)
+            case "$(uname -s)" in
+                Darwin) printf '%s' "$HOME/.bash_profile" ;;
+                *) printf '%s' "$HOME/.bashrc" ;;
+            esac
+            ;;
+        */fish) printf '%s' "${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/occtoo.fish" ;;
+        *) printf '%s' "$HOME/.profile" ;;
+    esac
+}
+
+# The line that puts the install folder on PATH, in the language of the user's shell.
+path_line() {
+    case "${SHELL:-}" in
+        */fish) printf 'fish_add_path "%s"' "$directory" ;;
+        *) printf 'export PATH="%s:$PATH"' "$directory" ;;
     esac
 }
 

@@ -17,7 +17,8 @@ irm https://get.occtoo.com/install.ps1 | iex
 ```
 
 The script downloads the latest release for your platform, checks it against its SHA-256, and puts
-`occtoo` in `~/.occtoo/bin` (`%USERPROFILE%\.occtoo\bin` on Windows). Set `OCCTOO_VERSION` (for
+`occtoo` in `~/.occtoo/bin` (`%USERPROFILE%\.occtoo\bin` on Windows), which it adds to your `PATH`:
+in your shell's startup file on macOS and Linux, and for the user on Windows. Set `OCCTOO_VERSION` (for
 example `v0.1.0`) for another release and `OCCTOO_INSTALL_DIR` for another folder. Running it again
 updates the CLI.
 
