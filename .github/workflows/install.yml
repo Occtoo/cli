@@ -1,0 +1,42 @@
+name: Install
+
+# Runs the install scripts against the latest release whenever they change.
+on:
+  push:
+    branches: [main]
+    paths: [install.sh, install.ps1, .github/workflows/install.yml]
+  pull_request:
+    paths: [install.sh, install.ps1, .github/workflows/install.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  unix:
+    name: install.sh on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v5
+      - run: sh < install.sh
+        env:
+          OCCTOO_INSTALL_DIR: ${{ runner.temp }}/bin
+      - run: '"$RUNNER_TEMP/bin/occtoo" --version'
+
+  windows:
+    name: install.ps1 on ${{ matrix.shell }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [pwsh, powershell]
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: Get-Content install.ps1 -Raw | Invoke-Expression
+      - run: '& "$env:USERPROFILE\.occtoo\bin\occtoo.exe" --version'
