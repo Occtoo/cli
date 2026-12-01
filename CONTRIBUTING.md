@@ -39,4 +39,14 @@ cargo test
 - Describe what changed and why, what existing users will notice, and how to test it.
 - Keep one change per pull request.
 
+## Releases
+
+1. Set the new version in `[workspace.package]` of the root `Cargo.toml`, run `cargo build` so
+   `Cargo.lock` follows, and merge that to `main`.
+2. Create a GitHub release on `main` with the tag `v<version>`, for example `v0.2.0`, and let
+   GitHub generate the notes. Pick the version from the commits since the last release: `fix` is
+   a patch, `feat` a minor version, and `!` a major one.
+3. Publishing the release starts the Release workflow, which builds the CLI for macOS, Linux and
+   Windows and attaches the archives. It refuses a tag that does not match the version.
+
 By contributing you agree that your work is released under the [MIT License](LICENSE).
