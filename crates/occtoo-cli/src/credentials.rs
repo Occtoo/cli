@@ -8,6 +8,8 @@ pub const CLIENT_ID: &str = "42e8a36ed12b43ea9569f0fc8bb908ae";
 
 const KEYCHAIN_SERVICE: &str = "occtoo-cli";
 const KEYCHAIN_ACCOUNT: &str = "session";
+/// Most characters in one keychain item. Windows stores text as UTF-16 and takes 2560 bytes.
+const KEYCHAIN_ITEM_CHARS: usize = 1000;
 
 /// Where the credential comes from.
 pub enum Source {
@@ -57,20 +59,34 @@ pub async fn resolve(authority: &Authority, source: Source) -> Result<Option<Cre
     }
 }
 
-// ponytail: both tokens in one keychain item. Windows caps an item at 2560 bytes; split them if hit.
+/// Stores the session in the OS keychain, split over several items when it is long.
 pub fn save_session(session: &Session) -> Result<()> {
     let json = serde_json::to_string(session).context("could not encode the session")?;
-    keychain_entry()?
-        .set_password(&json)
-        .context("could not store the session in the OS keychain")
+    let parts = keychain_parts(&json);
+    parts.iter().enumerate().try_for_each(|(index, part)| {
+        keychain_entry(index)?
+            .set_password(part)
+            .context("could not store the session in the OS keychain")
+    })?;
+    delete_parts_from(parts.len()).map(|_| ())
 }
 
 /// Removes the stored session. Returns whether there was one.
 pub fn delete_session() -> Result<bool> {
-    match keychain_entry()?.delete_credential() {
-        Ok(()) => Ok(true),
-        Err(keyring::Error::NoEntry) => Ok(false),
-        Err(error) => Err(error).context("could not remove the session from the OS keychain"),
+    delete_parts_from(0)
+}
+
+/// Removes the keychain items from `first` on. Returns whether there were any.
+fn delete_parts_from(first: usize) -> Result<bool> {
+    let mut index = first;
+    loop {
+        match keychain_entry(index)?.delete_credential() {
+            Ok(()) => index += 1,
+            Err(keyring::Error::NoEntry) => return Ok(index > first),
+            Err(error) => {
+                return Err(error).context("could not remove the session from the OS keychain");
+            }
+        }
     }
 }
 
@@ -90,18 +106,45 @@ async fn current_session(authority: &Authority) -> Result<Option<Session>> {
 }
 
 fn load_session() -> Result<Option<Session>> {
-    match keychain_entry()?.get_password() {
-        Ok(json) => serde_json::from_str(&json)
-            .map(Some)
-            .context("the stored session is unreadable; run `occtoo auth logout`"),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(error) => Err(error).context("could not read the session from the OS keychain"),
+    let parts = read_parts()?;
+    if parts.is_empty() {
+        return Ok(None);
+    }
+    serde_json::from_str(&parts.concat())
+        .map(Some)
+        .context("the stored session is unreadable; run `occtoo auth logout`")
+}
+
+/// Reads the keychain items of the session in order, up to the first one that is missing.
+fn read_parts() -> Result<Vec<String>> {
+    let mut parts = Vec::new();
+    loop {
+        match keychain_entry(parts.len())?.get_password() {
+            Ok(part) => parts.push(part),
+            Err(keyring::Error::NoEntry) => return Ok(parts),
+            Err(error) => {
+                return Err(error).context("could not read the session from the OS keychain");
+            }
+        }
     }
 }
 
-fn keychain_entry() -> Result<keyring::Entry> {
-    keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)
-        .context("the OS keychain is not available")
+/// Cuts the session into pieces that each fit one keychain item.
+fn keychain_parts(json: &str) -> Vec<String> {
+    json.chars()
+        .collect::<Vec<_>>()
+        .chunks(KEYCHAIN_ITEM_CHARS)
+        .map(|part| part.iter().collect())
+        .collect()
+}
+
+/// The keychain item for one piece of the session: `session`, then `session-1`, `session-2`, ...
+fn keychain_entry(index: usize) -> Result<keyring::Entry> {
+    let account = match index {
+        0 => KEYCHAIN_ACCOUNT.to_owned(),
+        _ => format!("{KEYCHAIN_ACCOUNT}-{index}"),
+    };
+    keyring::Entry::new(KEYCHAIN_SERVICE, &account).context("the OS keychain is not available")
 }
 
 #[cfg(test)]
@@ -126,5 +169,17 @@ mod tests {
     #[test]
     fn source_nothing_set_falls_back_to_user() {
         assert!(matches!(source(None, None, None).unwrap(), Source::User));
+    }
+
+    #[test]
+    fn keychain_parts_long_session_fits_windows_limit() {
+        let json = "x".repeat(3961);
+        let parts = keychain_parts(&json);
+        assert!(
+            parts
+                .iter()
+                .all(|part| part.encode_utf16().count() * 2 <= 2560)
+        );
+        assert_eq!(parts.concat(), json);
     }
 }
