@@ -2,6 +2,23 @@
 
 Official command-line interface for [Occtoo](https://occtoo.com).
 
+## Install
+
+Download the archive for your platform from the
+[latest release](https://github.com/Occtoo/cli/releases/latest) and put `occtoo` on your `PATH`.
+On macOS and Linux this does both:
+
+```bash
+# macOS on Apple silicon; for others use x86_64-apple-darwin, x86_64-unknown-linux-musl or
+# aarch64-unknown-linux-musl
+curl -fsSL https://github.com/Occtoo/cli/releases/latest/download/occtoo-aarch64-apple-darwin.tar.gz \
+  | sudo tar -xz -C /usr/local/bin occtoo
+occtoo --version
+```
+
+On Windows, download `occtoo-x86_64-pc-windows-msvc.zip` and put `occtoo.exe` in a folder on your
+`PATH`. Every archive has a `.sha256` file next to it to check the download.
+
 ## Build from source
 
 ```bash
