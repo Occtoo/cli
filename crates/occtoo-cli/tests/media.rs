@@ -1,24 +1,41 @@
 #![allow(clippy::unwrap_used)]
 
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
 use httpmock::prelude::*;
 use serde_json::{Value, json};
 
-/// Runs `occtoo` with an API key against `server`, with no terminal.
-fn occtoo(server: &MockServer, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_occtoo"))
+/// `occtoo` with an API key against `server`, with no terminal.
+fn command(server: &MockServer, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_occtoo"));
+    command
         .args(args)
         .env("OCCTOO_API_URL", server.base_url())
         .env("OCCTOO_API_KEY", "key")
         .env_remove("OCCTOO_CLIENT_ID")
         .env_remove("OCCTOO_CLIENT_SECRET")
-        .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
+        .stderr(Stdio::piped());
+    command
+}
+
+/// Runs `occtoo` against `server` with nothing on stdin.
+fn occtoo(server: &MockServer, args: &[&str]) -> Output {
+    command(server, args).stdin(Stdio::null()).output().unwrap()
+}
+
+/// Runs `occtoo` against `server`, piping `stdin` to it.
+fn occtoo_piped(server: &MockServer, args: &[&str], stdin: &str) -> Output {
+    let mut child = command(server, args).stdin(Stdio::piped()).spawn().unwrap();
+    child
+        .stdin
+        .take()
         .unwrap()
+        .write_all(stdin.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
 }
 
 fn stdout_json(output: &Output) -> Value {
@@ -294,6 +311,18 @@ fn media_upload_without_destination_or_terminal_names_the_flag() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("--to <SOURCE>"));
 }
 
+/// A conversion job `j1` with this status, result and error.
+fn job(status: &str, result: Value, error: Value) -> Value {
+    json!({
+        "id": "j1",
+        "status": status,
+        "position": null,
+        "queuedAt": "2026-11-20T12:30:00+00:00",
+        "result": result,
+        "error": error
+    })
+}
+
 #[test]
 fn media_convert_preset_saves_the_result_next_to_the_image() {
     let server = MockServer::start();
@@ -321,13 +350,22 @@ fn media_convert_preset_saves_the_result_next_to_the_image() {
         when.method(POST)
             .path("/v1/image-conversions/c1/convert")
             .json_body(json!({ "preset": "thumb" }));
-        then.status(200).json_body(json!({
-            "url": server.url("/results/hero.webp"),
-            "expiresAt": "2026-11-20T13:30:00+00:00",
-            "filename": "hero.webp",
-            "contentType": "image/webp",
-            "size": 4
-        }));
+        then.status(202)
+            .json_body(job("Queued", Value::Null, Value::Null));
+    });
+    let read = server.mock(|when, then| {
+        when.method(GET).path("/v1/image-conversions/jobs/j1");
+        then.status(200).json_body(job(
+            "Completed",
+            json!({
+                "url": server.url("/results/hero.webp"),
+                "expiresAt": "2026-11-20T13:30:00+00:00",
+                "filename": "hero.webp",
+                "contentType": "image/webp",
+                "size": 4
+            }),
+            Value::Null,
+        ));
     });
     server.mock(|when, then| {
         when.method(GET).path("/results/hero.webp");
@@ -353,11 +391,239 @@ fn media_convert_preset_saves_the_result_next_to_the_image() {
     );
     sent.assert();
     converted.assert();
+    read.assert();
     assert_eq!(std::fs::read_to_string(&result).unwrap(), "WEBP");
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).trim(),
         result.to_str().unwrap()
     );
+}
+
+#[test]
+fn media_convert_failed_job_reports_its_error() {
+    let server = MockServer::start();
+    let image = photos("convert_failed").join("hero.jpg");
+    server.mock(|when, then| {
+        when.method(POST).path("/v1/image-conversions");
+        then.status(201).json_body(json!({
+            "id": "c1",
+            "uploadUrl": server.url("/originals/hero.jpg"),
+            "uploadExpiresAt": "2026-11-20T13:30:00+00:00",
+            "maxFileSize": 1000
+        }));
+    });
+    server.mock(|when, then| {
+        when.method(PUT).path("/originals/hero.jpg");
+        then.status(201);
+    });
+    server.mock(|when, then| {
+        when.method(POST).path("/v1/image-conversions/c1/convert");
+        then.status(202)
+            .json_body(job("Queued", Value::Null, Value::Null));
+    });
+    let read = server.mock(|when, then| {
+        when.method(GET).path("/v1/image-conversions/jobs/j1");
+        then.status(200).json_body(job(
+            "Failed",
+            Value::Null,
+            json!("The uploaded file can't be converted."),
+        ));
+    });
+
+    let output = occtoo(
+        &server,
+        &[
+            "media",
+            "convert",
+            image.to_str().unwrap(),
+            "--preset",
+            "thumb",
+        ],
+    );
+
+    assert!(!output.status.success());
+    read.assert();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("conversion `thumb` failed"), "{stderr}");
+    assert!(
+        stderr.contains("The uploaded file can't be converted."),
+        "{stderr}"
+    );
+    assert!(output.stdout.is_empty());
+    assert!(!image.with_file_name("hero-thumb.webp").exists());
+}
+
+#[test]
+fn media_presets_edit_keeps_settings_it_does_not_know() {
+    let server = MockServer::start();
+    let parameters = json!({
+        "mode": "Fit",
+        "targetSize": 1600,
+        "aspectRatio": "1:1",
+        "paddingPercent": null,
+        "background": null,
+        "outputFormat": "Webp",
+        "quality": 85,
+        "trim": true
+    });
+    let preset = |name: &str| {
+        json!({
+            "id": "web-large",
+            "displayName": name,
+            "version": 3,
+            "parameters": parameters,
+            "createdAt": "2026-12-01T10:00:00+00:00",
+            "updatedAt": "2026-12-01T10:00:00+00:00"
+        })
+    };
+    server.mock(|when, then| {
+        when.method(GET).path("/v1/conversion-presets/web-large");
+        then.status(200).json_body(preset("Web"));
+    });
+    let replaced = server.mock(|when, then| {
+        when.method(PUT)
+            .path("/v1/conversion-presets/web-large")
+            .json_body(json!({ "displayName": "Web large", "parameters": parameters }));
+        then.status(200).json_body(preset("Web large"));
+    });
+
+    let output = occtoo_piped(
+        &server,
+        &["media", "presets", "edit", "web-large", "--output", "json"],
+        r#"{"displayName": "Web large"}"#,
+    );
+
+    replaced.assert();
+    assert_eq!(stdout_json(&output)["parameters"]["trim"], json!(true));
+}
+
+fn fit_parameters() -> Value {
+    json!({
+        "mode": "Fit",
+        "targetSize": 1600,
+        "aspectRatio": "1:1",
+        "paddingPercent": null,
+        "background": null,
+        "outputFormat": "Webp",
+        "quality": 85
+    })
+}
+
+fn web_large(name: &str, description: Value) -> Value {
+    json!({
+        "id": "web-large",
+        "displayName": name,
+        "description": description,
+        "version": 1,
+        "parameters": fit_parameters(),
+        "createdAt": "2026-12-01T10:00:00+00:00",
+        "updatedAt": "2026-12-01T10:00:00+00:00"
+    })
+}
+
+#[test]
+fn media_presets_edit_keeps_the_description() {
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.method(GET).path("/v1/conversion-presets/web-large");
+        then.status(200)
+            .json_body(web_large("Web", json!("Product pages")));
+    });
+    let replaced = server.mock(|when, then| {
+        when.method(PUT)
+            .path("/v1/conversion-presets/web-large")
+            .json_body(json!({
+                "displayName": "Web large",
+                "description": "Product pages",
+                "parameters": fit_parameters()
+            }));
+        then.status(200)
+            .json_body(web_large("Web large", json!("Product pages")));
+    });
+
+    let output = occtoo_piped(
+        &server,
+        &["media", "presets", "edit", "web-large", "--output", "json"],
+        r#"{"displayName": "Web large"}"#,
+    );
+
+    replaced.assert();
+    assert_eq!(stdout_json(&output)["description"], "Product pages");
+}
+
+#[test]
+fn media_presets_edit_null_description_clears_it() {
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.method(GET).path("/v1/conversion-presets/web-large");
+        then.status(200)
+            .json_body(web_large("Web", json!("Product pages")));
+    });
+    let replaced = server.mock(|when, then| {
+        when.method(PUT)
+            .path("/v1/conversion-presets/web-large")
+            .json_body(json!({
+                "displayName": "Web",
+                "parameters": fit_parameters()
+            }));
+        then.status(200).json_body(web_large("Web", Value::Null));
+    });
+
+    let output = occtoo_piped(
+        &server,
+        &["media", "presets", "edit", "web-large", "--output", "json"],
+        r#"{"description": null}"#,
+    );
+
+    replaced.assert();
+    assert_eq!(stdout_json(&output)["description"], Value::Null);
+}
+
+#[test]
+fn media_presets_create_from_file_sends_the_description() {
+    let server = MockServer::start();
+    let created = server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/conversion-presets")
+            .json_body(json!({
+                "id": "web-large",
+                "displayName": "Web large",
+                "description": "Product pages",
+                "parameters": fit_parameters()
+            }));
+        then.status(201)
+            .json_body(web_large("Web large", json!("Product pages")));
+    });
+    let preset = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("preset_with_description.json");
+    std::fs::write(
+        &preset,
+        json!({
+            "id": "web-large",
+            "displayName": "Web large",
+            "description": "Product pages",
+            "parameters": fit_parameters()
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let output = occtoo(
+        &server,
+        &[
+            "media",
+            "presets",
+            "create",
+            "--file",
+            preset.to_str().unwrap(),
+        ],
+    );
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    created.assert();
 }
 
 #[test]

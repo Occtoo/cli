@@ -1,18 +1,20 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Subcommand, ValueEnum};
 use comfy_table::Table;
 use occtoo::{
-    AssetState, Body, Client, Conversion, ConversionMode, ConversionParameters, ConversionPreset,
-    ConversionPresetSettings, ImageConversion, ImageFormat, NewConversionPreset,
+    AssetState, Body, Client, Conversion, ConversionJobStatus, ConversionMode,
+    ConversionParameters, ConversionPreset, ConversionPresetSettings, ConvertedImage,
+    ImageConversion, ImageConversionJob, ImageFormat, NewConversionPreset,
 };
 use serde::{Deserialize, Serialize};
 
 use super::auth;
 use crate::Endpoints;
-use crate::input::{confirmed, json_input};
+use crate::input::{confirmed, explicit, json_input};
 use crate::output::{Output, print_json, save, short_time, table};
 use crate::upload::KeyFrom;
 
@@ -22,6 +24,7 @@ mod upload;
 const KEY_BATCH: usize = 50;
 const PICK_LIMIT: usize = 500;
 const PICK_ROWS: usize = 15;
+const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Subcommand)]
 pub enum MediaCommand {
@@ -203,9 +206,10 @@ pub enum PresetsCommand {
     /// Create a conversion preset: answer prompts in a terminal, or give JSON through --file or
     /// stdin
     #[command(
-        after_help = "JSON input (paddingPercent and background are optional):\n  \
+        after_help = "JSON input (description, paddingPercent and background are optional):\n  \
         {\n    \
-          \"id\": \"web-large\", \"displayName\": \"Web large\",\n    \
+          \"id\": \"web-large\", \"displayName\": \"Web large\", \
+          \"description\": \"Product pages\",\n    \
           \"parameters\": {\"mode\": \"Fit\", \"targetSize\": 1600, \"aspectRatio\": \"4:3\",\n                   \
           \"outputFormat\": \"Webp\", \"quality\": 85}\n  \
         }\n\n\
@@ -224,10 +228,11 @@ pub enum PresetsCommand {
     },
     /// Change a conversion preset: prompts in a terminal, or JSON through --file or stdin
     #[command(
-        after_help = "JSON input, both fields optional. A field left out stays as it is; parameters, when \
-        given, replace all current parameters:\n  \
-        {\"displayName\": \"Web large\", \"parameters\": {\"mode\": \"Fit\", \"targetSize\": 2000, \
-        \"aspectRatio\": \"4:3\", \"outputFormat\": \"Webp\", \"quality\": 85}}\n\n\
+        after_help = "JSON input, every field optional. A field left out stays as it is, a null \
+        description removes it, and parameters, when given, replace all current parameters:\n  \
+        {\"displayName\": \"Web large\", \"description\": \"Product pages\", \
+        \"parameters\": {\"mode\": \"Fit\", \"targetSize\": 2000, \"aspectRatio\": \"4:3\", \
+        \"outputFormat\": \"Webp\", \"quality\": 85}}\n\n\
         Examples:\n  \
         echo '{\"displayName\": \"Web XL\"}' | occtoo media presets edit web-large"
     )]
@@ -274,6 +279,8 @@ pub enum FormatArg {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PresetChanges {
     display_name: Option<String>,
+    #[serde(default, deserialize_with = "explicit")]
+    description: Option<Option<String>>,
     parameters: Option<ConversionParameters>,
 }
 
@@ -425,6 +432,7 @@ fn conversions(
                     FormatArg::Webp => ImageFormat::Webp,
                 },
                 quality: arguments.quality,
+                other: serde_json::Map::new(),
             };
             Ok(vec![(
                 "converted".to_owned(),
@@ -514,7 +522,8 @@ async fn convert_each(
     send_file(client, file, &conversion.upload_url).await?;
     let mut saved: Vec<Saved> = Vec::new();
     for (name, how) in conversions {
-        let converted = client.convert_image(&conversion.id, how).await?;
+        let job = client.convert_image(&conversion.id, how).await?;
+        let converted = finished(client, job, name).await?;
         let path = folder.join(result_name(file, name, &converted.filename));
         save(client.download(&converted.url).await?, &path).await?;
         saved.push(Saved {
@@ -525,6 +534,43 @@ async fn convert_each(
         });
     }
     Ok(saved)
+}
+
+/// Waits until a conversion job ends and returns the converted image. `name` is what the
+/// conversion's result is saved by.
+async fn finished(
+    client: &Client,
+    queued: ImageConversionJob,
+    name: &str,
+) -> Result<ConvertedImage> {
+    let id = queued.id.clone();
+    if let Some(outcome) = outcome(queued, name) {
+        return outcome;
+    }
+    loop {
+        tokio::time::sleep(POLL_INTERVAL).await;
+        if let Some(outcome) = outcome(client.conversion_job(&id).await?, name) {
+            return outcome;
+        }
+    }
+}
+
+/// The converted image of a completed job or the error of a failed one, or `None` while the job
+/// has not ended.
+fn outcome(job: ImageConversionJob, name: &str) -> Option<Result<ConvertedImage>> {
+    match job.status {
+        ConversionJobStatus::Completed => Some(
+            job.result
+                .with_context(|| format!("conversion `{name}` finished but returned no result")),
+        ),
+        ConversionJobStatus::Failed => Some(Err(anyhow!(
+            "conversion `{name}` failed: {}",
+            job.error.as_deref().unwrap_or("no reason given")
+        ))),
+        ConversionJobStatus::Queued
+        | ConversionJobStatus::Running
+        | ConversionJobStatus::Unknown => None,
+    }
 }
 
 async fn presets(command: PresetsCommand, endpoints: &Endpoints) -> Result<()> {
@@ -572,7 +618,12 @@ async fn presets(command: PresetsCommand, endpoints: &Endpoints) -> Result<()> {
             let settings = match from_json {
                 Some(changes) => ConversionPresetSettings {
                     display_name: changes.display_name.unwrap_or(current.display_name),
-                    parameters: known(changes.parameters.unwrap_or(current.parameters))?,
+                    description: changes.description.unwrap_or(current.description),
+                    parameters: changes
+                        .parameters
+                        .map(known)
+                        .transpose()?
+                        .unwrap_or(current.parameters),
                 },
                 None => prompt_changes(&current)?,
             };
@@ -593,13 +644,22 @@ async fn presets(command: PresetsCommand, endpoints: &Endpoints) -> Result<()> {
     }
 }
 
-/// Rejects a misspelled mode or format before it is sent.
+/// Rejects a misspelled mode, format or field before it is sent.
 fn known(parameters: ConversionParameters) -> Result<ConversionParameters> {
     if parameters.mode == ConversionMode::Unknown {
         bail!("unknown mode: use Fit, FillBackground, Crop or Auto");
     }
     if parameters.output_format == ImageFormat::Unknown {
         bail!("unknown output format: use Jpg, Png or Webp");
+    }
+    if !parameters.other.is_empty() {
+        let fields = parameters
+            .other
+            .keys()
+            .map(|field| format!("`{field}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        bail!("unknown field {fields} in parameters; use only the fields listed in --help");
     }
     Ok(parameters)
 }
@@ -611,6 +671,7 @@ fn prompt_preset() -> Result<NewConversionPreset> {
     Ok(NewConversionPreset {
         id,
         display_name,
+        description: prompt_description(None)?,
         parameters: prompt_parameters(None)?,
     })
 }
@@ -622,8 +683,18 @@ fn prompt_changes(current: &ConversionPreset) -> Result<ConversionPresetSettings
         .interact()?;
     Ok(ConversionPresetSettings {
         display_name,
+        description: prompt_description(current.description.as_deref())?,
         parameters: prompt_parameters(Some(&current.parameters))?,
     })
+}
+
+/// Asks for a description, starting from the current one. Empty means none.
+fn prompt_description(current: Option<&str>) -> Result<Option<String>> {
+    let description: String = cliclack::input("Description (optional)")
+        .default_input(current.unwrap_or_default())
+        .required(false)
+        .interact()?;
+    Ok(Some(description).filter(|description| !description.is_empty()))
 }
 
 /// Asks for conversion parameters, starting from the current ones when there are any.
@@ -695,6 +766,9 @@ fn prompt_parameters(current: Option<&ConversionParameters>) -> Result<Conversio
         background: Some(background).filter(|background| !background.is_empty()),
         output_format,
         quality,
+        other: current
+            .map(|current| current.other.clone())
+            .unwrap_or_default(),
     })
 }
 
@@ -767,6 +841,21 @@ mod tests {
     #[test]
     fn conversions_preset_and_size_together_are_rejected() {
         assert!(conversions(vec!["thumb".to_owned()], &arguments(Some(100))).is_err());
+    }
+
+    #[test]
+    fn known_parameters_with_an_unknown_field_are_rejected() {
+        let parameters: ConversionParameters = serde_json::from_value(serde_json::json!({
+            "mode": "Fit",
+            "targetSize": 800,
+            "aspectRatio": "1:1",
+            "outputFormat": "Webp",
+            "quality": 80,
+            "trimm": true
+        }))
+        .unwrap();
+        let error = known(parameters).unwrap_err();
+        assert!(error.to_string().contains("`trimm`"));
     }
 
     #[test]

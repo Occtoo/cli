@@ -6,7 +6,7 @@ use crate::{Client, Error};
 
 /// How an image is converted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct ConversionParameters {
     /// How the image is placed on the canvas.
     pub mode: ConversionMode,
@@ -25,6 +25,9 @@ pub struct ConversionParameters {
     pub output_format: ImageFormat,
     /// The quality of the result, from 1 to 100.
     pub quality: u32,
+    /// Fields the API sent that this version doesn't know, sent back as they are.
+    #[serde(flatten)]
+    pub other: serde_json::Map<String, serde_json::Value>,
 }
 
 /// How an image is placed on the canvas.
@@ -65,6 +68,9 @@ pub struct ConversionPreset {
     pub id: String,
     /// Display name.
     pub display_name: String,
+    /// What the preset is for, as free text of at most 500 characters. `None` when it has none.
+    #[serde(default)]
+    pub description: Option<String>,
     /// Goes up by one every time the parameters change.
     pub version: u32,
     /// How the preset converts.
@@ -83,16 +89,23 @@ pub struct NewConversionPreset {
     pub id: String,
     /// Display name, 2 to 50 characters.
     pub display_name: String,
+    /// What the preset is for, as free text of at most 500 characters. Optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// How the preset converts.
     pub parameters: ConversionParameters,
 }
 
-/// The name and parameters of a conversion preset. Replaces what is there.
+/// The name, description and parameters of a conversion preset. Replaces what is there.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConversionPresetSettings {
     /// Display name, 2 to 50 characters.
     pub display_name: String,
+    /// What the preset is for, as free text of at most 500 characters. Replaces the current
+    /// one; `None` clears it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// How the preset converts.
     pub parameters: ConversionParameters,
 }
@@ -121,12 +134,55 @@ pub enum Conversion {
     Parameters(ConversionParameters),
 }
 
-/// A converted image, ready to download. The address is signed and stops working after an hour.
+/// A queued conversion of an uploaded original. Read it with [`Client::conversion_job`] until it
+/// is completed or failed.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageConversionJob {
+    /// Identifier of the job.
+    pub id: String,
+    /// Where the job is.
+    pub status: ConversionJobStatus,
+    /// About how many queued jobs are ahead of this one, while it is queued. An estimate: 0 means
+    /// it is next, 1000 means 1000 or more, and it can be missing.
+    #[serde(default)]
+    pub position: Option<u32>,
+    /// When the job joined the queue, or joined it again to retry a failed attempt, as an RFC 3339
+    /// timestamp.
+    pub queued_at: String,
+    /// The converted image, once the job is completed.
+    #[serde(default)]
+    pub result: Option<ConvertedImage>,
+    /// Why the conversion failed, once the job has failed.
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// Where a conversion job is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ConversionJobStatus {
+    /// Waiting its turn behind other conversions.
+    Queued,
+    /// Being converted.
+    Running,
+    /// Finished: the converted image can be downloaded.
+    Completed,
+    /// Stopped with an error.
+    Failed,
+    /// A status this version of the library does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// The converted image of a completed conversion job. The address is signed and stops working
+/// after an hour; each read of the job signs a new one.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConvertedImage {
     /// The address to fetch the result from, with [`Client::download`].
     pub url: String,
+    /// When the address stops working, as an RFC 3339 timestamp.
+    pub expires_at: String,
     /// Name of the result: the name of the original with the extension of the output format.
     pub filename: String,
     /// Media type of the result.
@@ -152,17 +208,25 @@ impl Client {
         .await
     }
 
-    /// Converts an uploaded original. One original can be converted any number of times.
+    /// Queues a conversion of an uploaded original and returns its job. Read the job with
+    /// [`Client::conversion_job`] until it is completed or failed. One original can be converted
+    /// any number of times.
     pub async fn convert_image(
         &self,
         id: &str,
         conversion: &Conversion,
-    ) -> Result<ConvertedImage, Error> {
+    ) -> Result<ImageConversionJob, Error> {
         self.json(
             self.request(Method::POST, &["v1", "image-conversions", id, "convert"])
                 .json(conversion),
         )
         .await
+    }
+
+    /// Reads a conversion job. Read it every one or two seconds until it is completed or failed.
+    pub async fn conversion_job(&self, job_id: &str) -> Result<ImageConversionJob, Error> {
+        self.json(self.request(Method::GET, &["v1", "image-conversions", "jobs", job_id]))
+            .await
     }
 
     /// Lists the conversion presets, at most `max` of them.
@@ -192,7 +256,7 @@ impl Client {
         .await
     }
 
-    /// Replaces the name and parameters of a conversion preset.
+    /// Replaces the name, description and parameters of a conversion preset.
     pub async fn replace_conversion_preset(
         &self,
         id: &str,
