@@ -381,7 +381,9 @@ Convert an image with stored presets or with parameters, and save the result nex
 
 ```bash
 occtoo media convert hero.jpg --preset web-large --preset thumbnail
-occtoo media convert hero.jpg --size 1200 --format webp --quality 80
+occtoo media convert hero.jpg --size 1200 --format webp --quality 80 --metadata none
+occtoo media convert packshot.png --mode fill-background --padding 10 --trim --minimum-size 1200 \
+  --format png --quality 100 --color-profile srgb
 occtoo media presets list
 occtoo media presets create                     # prompts, or JSON through --file or stdin
 ```
