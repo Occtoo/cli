@@ -256,7 +256,8 @@ pub enum PresetsCommand {
         {\"displayName\": \"Web large\", \"description\": \"Product pages\", \
         \"parameters\": {\"mode\": \"Fit\", \"targetSize\": 2000, \"aspectRatio\": \"4:3\", \
         \"outputFormat\": \"Webp\", \"quality\": 85}}\n\n\
-        The parameter fields and their values are listed in `occtoo media presets create --help`.\n\n\
+        The parameter fields and their values are listed in \
+        `occtoo media presets create --help`.\n\n\
         Examples:\n  \
         echo '{\"displayName\": \"Web XL\"}' | occtoo media presets edit web-large"
     )]
