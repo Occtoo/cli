@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use super::auth;
 use crate::Endpoints;
-use crate::input::{confirmed, json_input};
+use crate::input::{confirmed, explicit, json_input};
 use crate::output::{Output, print_json, save, short_time, table};
 use crate::upload::KeyFrom;
 
@@ -227,9 +227,9 @@ pub enum PresetsCommand {
     },
     /// Change a conversion preset: prompts in a terminal, or JSON through --file or stdin
     #[command(
-        after_help = "JSON input, every field optional. A field left out stays as it is; parameters, when \
-        given, replace all current parameters:\n  \
-        {\"displayName\": \"Web large\", \"description\": \"Product pages\", \"parameters\":{\"mode\": \"Fit\", \"targetSize\": 2000, \
+        after_help = "JSON input, every field optional. A field left out stays as it is, a null \
+        description removes it, and parameters, when given, replace all current parameters:\n  \
+        {\"displayName\": \"Web large\", \"description\": \"Product pages\", \"parameters\": {\"mode\": \"Fit\", \"targetSize\": 2000, \
         \"aspectRatio\": \"4:3\", \"outputFormat\": \"Webp\", \"quality\": 85}}\n\n\
         Examples:\n  \
         echo '{\"displayName\": \"Web XL\"}' | occtoo media presets edit web-large"
@@ -277,7 +277,8 @@ pub enum FormatArg {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PresetChanges {
     display_name: Option<String>,
-    description: Option<String>,
+    #[serde(default, deserialize_with = "explicit")]
+    description: Option<Option<String>>,
     parameters: Option<ConversionParameters>,
 }
 
@@ -615,7 +616,7 @@ async fn presets(command: PresetsCommand, endpoints: &Endpoints) -> Result<()> {
             let settings = match from_json {
                 Some(changes) => ConversionPresetSettings {
                     display_name: changes.display_name.unwrap_or(current.display_name),
-                    description: changes.description.or(current.description),
+                    description: changes.description.unwrap_or(current.description),
                     parameters: changes
                         .parameters
                         .map(known)

@@ -500,7 +500,7 @@ fn fit_parameters() -> Value {
     })
 }
 
-fn web_large(name: &str, description: &str) -> Value {
+fn web_large(name: &str, description: Value) -> Value {
     json!({
         "id": "web-large",
         "displayName": name,
@@ -518,7 +518,7 @@ fn media_presets_edit_keeps_the_description() {
     server.mock(|when, then| {
         when.method(GET).path("/v1/conversion-presets/web-large");
         then.status(200)
-            .json_body(web_large("Web", "Product pages"));
+            .json_body(web_large("Web", json!("Product pages")));
     });
     let replaced = server.mock(|when, then| {
         when.method(PUT)
@@ -529,7 +529,7 @@ fn media_presets_edit_keeps_the_description() {
                 "parameters": fit_parameters()
             }));
         then.status(200)
-            .json_body(web_large("Web large", "Product pages"));
+            .json_body(web_large("Web large", json!("Product pages")));
     });
 
     let output = occtoo_piped(
@@ -540,6 +540,34 @@ fn media_presets_edit_keeps_the_description() {
 
     replaced.assert();
     assert_eq!(stdout_json(&output)["description"], "Product pages");
+}
+
+#[test]
+fn media_presets_edit_null_description_clears_it() {
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.method(GET).path("/v1/conversion-presets/web-large");
+        then.status(200)
+            .json_body(web_large("Web", json!("Product pages")));
+    });
+    let replaced = server.mock(|when, then| {
+        when.method(PUT)
+            .path("/v1/conversion-presets/web-large")
+            .json_body(json!({
+                "displayName": "Web",
+                "parameters": fit_parameters()
+            }));
+        then.status(200).json_body(web_large("Web", Value::Null));
+    });
+
+    let output = occtoo_piped(
+        &server,
+        &["media", "presets", "edit", "web-large", "--output", "json"],
+        r#"{"description": null}"#,
+    );
+
+    replaced.assert();
+    assert_eq!(stdout_json(&output)["description"], Value::Null);
 }
 
 #[test]
@@ -555,7 +583,7 @@ fn media_presets_create_from_file_sends_the_description() {
                 "parameters": fit_parameters()
             }));
         then.status(201)
-            .json_body(web_large("Web large", "Product pages"));
+            .json_body(web_large("Web large", json!("Product pages")));
     });
     let preset = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("preset_with_description.json");
     std::fs::write(
