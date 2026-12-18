@@ -721,7 +721,7 @@ fn prompt_preset() -> Result<NewConversionPreset> {
     Ok(NewConversionPreset {
         id,
         display_name,
-        description: prompt_description(None)?,
+        description: prompt_optional_text("Description", "have no description", None)?,
         parameters: prompt_parameters(None)?,
     })
 }
@@ -741,7 +741,11 @@ fn prompt_changes(current: &ConversionPreset) -> Result<ConversionPresetSettings
         .interact()?;
     Ok(ConversionPresetSettings {
         display_name,
-        description: prompt_description(current.description.as_deref())?,
+        description: prompt_optional_text(
+            "Description",
+            "have no description",
+            current.description.as_deref(),
+        )?,
         parameters: prompt_parameters(Some(&current.parameters))?,
     })
 }
@@ -766,15 +770,6 @@ fn unknown_setting(parameters: &ConversionParameters) -> Option<&'static str> {
     .into_iter()
     .find(|(_, unknown)| *unknown)
     .map(|(field, _)| field)
-}
-
-/// Asks for a description, starting from the current one. Empty means none.
-fn prompt_description(current: Option<&str>) -> Result<Option<String>> {
-    let description: String = cliclack::input("Description (optional)")
-        .default_input(current.unwrap_or_default())
-        .required(false)
-        .interact()?;
-    Ok(Some(description).filter(|description| !description.is_empty()))
 }
 
 /// Asks for conversion parameters, starting from the current ones when there are any.
@@ -833,14 +828,11 @@ fn prompt_parameters(current: Option<&ConversionParameters>) -> Result<Conversio
         ),
         _ => None,
     };
-    let background: String = cliclack::input("Background as six hex digits (optional)")
-        .default_input(
-            current
-                .and_then(|current| current.background.as_deref())
-                .unwrap_or_default(),
-        )
-        .required(false)
-        .interact()?;
+    let background = prompt_optional_text(
+        "Background as six hex digits",
+        "use the image's own background",
+        current.and_then(|current| current.background.as_deref()),
+    )?;
     let trim = cliclack::confirm("Cut away edges that are transparent or the top-left colour?")
         .initial_value(current.is_some_and(|current| current.trim))
         .interact()?;
@@ -883,7 +875,7 @@ fn prompt_parameters(current: Option<&ConversionParameters>) -> Result<Conversio
         target_size,
         aspect_ratio: Some(aspect_ratio),
         padding_percent,
-        background: Some(background).filter(|background| !background.is_empty()),
+        background,
         output_format,
         quality,
         enlarge,
@@ -905,18 +897,24 @@ enum Change {
     Clear,
 }
 
-/// Asks for an optional whole number. With a current one, the user first keeps, replaces or
-/// clears it; when typing, empty means none. `none` says what none does.
-fn prompt_optional_number(prompt: &str, none: &str, current: Option<u32>) -> Result<Option<u32>> {
-    let change = match current {
-        Some(current) => cliclack::select(prompt)
+/// Asks whether to keep, replace or clear the current value of an optional setting; without one,
+/// the answer is to replace it. `none` says what none does.
+fn prompt_change(prompt: &str, none: &str, current: Option<&str>) -> Result<Change> {
+    match current {
+        Some(current) => Ok(cliclack::select(prompt)
             .item(Change::Keep, current, "keep it")
             .item(Change::Replace, "Another value", "")
             .item(Change::Clear, "None", none)
-            .interact()?,
-        None => Change::Replace,
-    };
-    match change {
+            .interact()?),
+        None => Ok(Change::Replace),
+    }
+}
+
+/// Asks for an optional whole number. With a current one, the user first keeps, replaces or
+/// clears it; when typing, empty means none. `none` says what none does.
+fn prompt_optional_number(prompt: &str, none: &str, current: Option<u32>) -> Result<Option<u32>> {
+    let current_text = current.map(|current| current.to_string());
+    match prompt_change(prompt, none, current_text.as_deref())? {
         Change::Keep => Ok(current),
         Change::Clear => Ok(None),
         Change::Replace => {
@@ -930,6 +928,21 @@ fn prompt_optional_number(prompt: &str, none: &str, current: Option<u32>) -> Res
                 })
                 .interact()?;
             Ok(answer.parse().ok())
+        }
+    }
+}
+
+/// Asks for optional text. With a current one, the user first keeps, replaces or clears it;
+/// when typing, empty means none. `none` says what none does.
+fn prompt_optional_text(prompt: &str, none: &str, current: Option<&str>) -> Result<Option<String>> {
+    match prompt_change(prompt, none, current)? {
+        Change::Keep => Ok(current.map(str::to_owned)),
+        Change::Clear => Ok(None),
+        Change::Replace => {
+            let answer: String = cliclack::input(format!("{prompt}, empty to {none}"))
+                .required(false)
+                .interact()?;
+            Ok(Some(answer).filter(|answer| !answer.is_empty()))
         }
     }
 }
