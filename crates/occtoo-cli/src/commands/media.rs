@@ -208,7 +208,8 @@ pub enum PresetsCommand {
     #[command(
         after_help = "JSON input (description, paddingPercent and background are optional):\n  \
         {\n    \
-          \"id\": \"web-large\", \"displayName\": \"Web large\", \"description\": \"Product pages\",\n    \
+          \"id\": \"web-large\", \"displayName\": \"Web large\", \
+          \"description\": \"Product pages\",\n    \
           \"parameters\": {\"mode\": \"Fit\", \"targetSize\": 1600, \"aspectRatio\": \"4:3\",\n                   \
           \"outputFormat\": \"Webp\", \"quality\": 85}\n  \
         }\n\n\
@@ -229,8 +230,9 @@ pub enum PresetsCommand {
     #[command(
         after_help = "JSON input, every field optional. A field left out stays as it is, a null \
         description removes it, and parameters, when given, replace all current parameters:\n  \
-        {\"displayName\": \"Web large\", \"description\": \"Product pages\", \"parameters\": {\"mode\": \"Fit\", \"targetSize\": 2000, \
-        \"aspectRatio\": \"4:3\", \"outputFormat\": \"Webp\", \"quality\": 85}}\n\n\
+        {\"displayName\": \"Web large\", \"description\": \"Product pages\", \
+        \"parameters\": {\"mode\": \"Fit\", \"targetSize\": 2000, \"aspectRatio\": \"4:3\", \
+        \"outputFormat\": \"Webp\", \"quality\": 85}}\n\n\
         Examples:\n  \
         echo '{\"displayName\": \"Web XL\"}' | occtoo media presets edit web-large"
     )]
