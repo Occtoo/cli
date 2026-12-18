@@ -6,7 +6,7 @@ use crate::{Client, Error};
 
 /// How an image is converted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct ConversionParameters {
     /// How the image is placed on the canvas.
     pub mode: ConversionMode,
@@ -25,6 +25,9 @@ pub struct ConversionParameters {
     pub output_format: ImageFormat,
     /// The quality of the result, from 1 to 100.
     pub quality: u32,
+    /// Fields the API sent that this version doesn't know, sent back as they are.
+    #[serde(flatten)]
+    pub other: serde_json::Map<String, serde_json::Value>,
 }
 
 /// How an image is placed on the canvas.

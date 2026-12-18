@@ -1,24 +1,41 @@
 #![allow(clippy::unwrap_used)]
 
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
 use httpmock::prelude::*;
 use serde_json::{Value, json};
 
-/// Runs `occtoo` with an API key against `server`, with no terminal.
-fn occtoo(server: &MockServer, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_occtoo"))
+/// `occtoo` with an API key against `server`, with no terminal.
+fn command(server: &MockServer, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_occtoo"));
+    command
         .args(args)
         .env("OCCTOO_API_URL", server.base_url())
         .env("OCCTOO_API_KEY", "key")
         .env_remove("OCCTOO_CLIENT_ID")
         .env_remove("OCCTOO_CLIENT_SECRET")
-        .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
+        .stderr(Stdio::piped());
+    command
+}
+
+/// Runs `occtoo` against `server` with nothing on stdin.
+fn occtoo(server: &MockServer, args: &[&str]) -> Output {
+    command(server, args).stdin(Stdio::null()).output().unwrap()
+}
+
+/// Runs `occtoo` against `server`, piping `stdin` to it.
+fn occtoo_piped(server: &MockServer, args: &[&str], stdin: &str) -> Output {
+    let mut child = command(server, args).stdin(Stdio::piped()).spawn().unwrap();
+    child
+        .stdin
+        .take()
         .unwrap()
+        .write_all(stdin.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
 }
 
 fn stdout_json(output: &Output) -> Value {
@@ -425,6 +442,50 @@ fn media_convert_failed_job_reports_its_error() {
     );
     assert!(output.stdout.is_empty());
     assert!(!image.with_file_name("hero-thumb.webp").exists());
+}
+
+#[test]
+fn media_presets_edit_keeps_settings_it_does_not_know() {
+    let server = MockServer::start();
+    let parameters = json!({
+        "mode": "Fit",
+        "targetSize": 1600,
+        "aspectRatio": "1:1",
+        "paddingPercent": null,
+        "background": null,
+        "outputFormat": "Webp",
+        "quality": 85,
+        "trim": true
+    });
+    let preset = |name: &str| {
+        json!({
+            "id": "web-large",
+            "displayName": name,
+            "version": 3,
+            "parameters": parameters,
+            "createdAt": "2026-12-01T10:00:00+00:00",
+            "updatedAt": "2026-12-01T10:00:00+00:00"
+        })
+    };
+    server.mock(|when, then| {
+        when.method(GET).path("/v1/conversion-presets/web-large");
+        then.status(200).json_body(preset("Web"));
+    });
+    let replaced = server.mock(|when, then| {
+        when.method(PUT)
+            .path("/v1/conversion-presets/web-large")
+            .json_body(json!({ "displayName": "Web large", "parameters": parameters }));
+        then.status(200).json_body(preset("Web large"));
+    });
+
+    let output = occtoo_piped(
+        &server,
+        &["media", "presets", "edit", "web-large", "--output", "json"],
+        r#"{"displayName": "Web large"}"#,
+    );
+
+    replaced.assert();
+    assert_eq!(stdout_json(&output)["parameters"]["trim"], json!(true));
 }
 
 #[test]

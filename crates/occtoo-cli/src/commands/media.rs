@@ -428,6 +428,7 @@ fn conversions(
                     FormatArg::Webp => ImageFormat::Webp,
                 },
                 quality: arguments.quality,
+                other: serde_json::Map::new(),
             };
             Ok(vec![(
                 "converted".to_owned(),
@@ -613,7 +614,11 @@ async fn presets(command: PresetsCommand, endpoints: &Endpoints) -> Result<()> {
             let settings = match from_json {
                 Some(changes) => ConversionPresetSettings {
                     display_name: changes.display_name.unwrap_or(current.display_name),
-                    parameters: known(changes.parameters.unwrap_or(current.parameters))?,
+                    parameters: changes
+                        .parameters
+                        .map(known)
+                        .transpose()?
+                        .unwrap_or(current.parameters),
                 },
                 None => prompt_changes(&current)?,
             };
@@ -634,13 +639,22 @@ async fn presets(command: PresetsCommand, endpoints: &Endpoints) -> Result<()> {
     }
 }
 
-/// Rejects a misspelled mode or format before it is sent.
+/// Rejects a misspelled mode, format or field before it is sent.
 fn known(parameters: ConversionParameters) -> Result<ConversionParameters> {
     if parameters.mode == ConversionMode::Unknown {
         bail!("unknown mode: use Fit, FillBackground, Crop or Auto");
     }
     if parameters.output_format == ImageFormat::Unknown {
         bail!("unknown output format: use Jpg, Png or Webp");
+    }
+    if !parameters.other.is_empty() {
+        let fields = parameters
+            .other
+            .keys()
+            .map(|field| format!("`{field}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        bail!("unknown field {fields} in parameters; use only the fields listed in --help");
     }
     Ok(parameters)
 }
@@ -736,6 +750,9 @@ fn prompt_parameters(current: Option<&ConversionParameters>) -> Result<Conversio
         background: Some(background).filter(|background| !background.is_empty()),
         output_format,
         quality,
+        other: current
+            .map(|current| current.other.clone())
+            .unwrap_or_default(),
     })
 }
 
@@ -808,6 +825,21 @@ mod tests {
     #[test]
     fn conversions_preset_and_size_together_are_rejected() {
         assert!(conversions(vec!["thumb".to_owned()], &arguments(Some(100))).is_err());
+    }
+
+    #[test]
+    fn known_parameters_with_an_unknown_field_are_rejected() {
+        let parameters: ConversionParameters = serde_json::from_value(serde_json::json!({
+            "mode": "Fit",
+            "targetSize": 800,
+            "aspectRatio": "1:1",
+            "outputFormat": "Webp",
+            "quality": 80,
+            "trimm": true
+        }))
+        .unwrap();
+        let error = known(parameters).unwrap_err();
+        assert!(error.to_string().contains("`trimm`"));
     }
 
     #[test]
