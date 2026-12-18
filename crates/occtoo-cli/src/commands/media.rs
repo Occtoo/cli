@@ -722,6 +722,14 @@ fn prompt_preset() -> Result<NewConversionPreset> {
 }
 
 fn prompt_changes(current: &ConversionPreset) -> Result<ConversionPresetSettings> {
+    if let Some(field) = unknown_setting(&current.parameters) {
+        bail!(
+            "preset `{}` has a {field} this version of the CLI doesn't know, so the prompts can't \
+            show it; give the changes as JSON through --file or stdin, with all parameters, or \
+            update the CLI",
+            current.id
+        );
+    }
     cliclack::intro(format!("Edit preset {}", current.id))?;
     let display_name: String = cliclack::input("Name")
         .default_input(&current.display_name)
@@ -731,6 +739,28 @@ fn prompt_changes(current: &ConversionPreset) -> Result<ConversionPresetSettings
         description: prompt_description(current.description.as_deref())?,
         parameters: prompt_parameters(Some(&current.parameters))?,
     })
+}
+
+/// The first setting, by its JSON name, whose value this version reads as unknown.
+fn unknown_setting(parameters: &ConversionParameters) -> Option<&'static str> {
+    [
+        ("mode", parameters.mode == ConversionMode::Unknown),
+        (
+            "outputFormat",
+            parameters.output_format == ImageFormat::Unknown,
+        ),
+        (
+            "metadata",
+            parameters.metadata == ConversionMetadata::Unknown,
+        ),
+        (
+            "colorProfile",
+            parameters.color_profile == ColorProfile::Unknown,
+        ),
+    ]
+    .into_iter()
+    .find(|(_, unknown)| *unknown)
+    .map(|(field, _)| field)
 }
 
 /// Asks for a description, starting from the current one. Empty means none.
@@ -991,6 +1021,28 @@ mod tests {
         .unwrap();
         let error = known(parameters).unwrap_err();
         assert!(error.to_string().contains("`trimm`"));
+    }
+
+    fn stored(colour_profile: &str) -> ConversionParameters {
+        serde_json::from_value(serde_json::json!({
+            "mode": "Fit",
+            "targetSize": 800,
+            "aspectRatio": "1:1",
+            "outputFormat": "Webp",
+            "quality": 80,
+            "colorProfile": colour_profile
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn unknown_setting_names_a_colour_profile_this_version_does_not_know() {
+        assert_eq!(unknown_setting(&stored("Original")), Some("colorProfile"));
+    }
+
+    #[test]
+    fn unknown_setting_known_values_are_none() {
+        assert_eq!(unknown_setting(&stored("Srgb")), None);
     }
 
     #[test]
