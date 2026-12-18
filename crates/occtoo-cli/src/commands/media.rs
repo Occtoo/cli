@@ -6,9 +6,9 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Subcommand, ValueEnum};
 use comfy_table::Table;
 use occtoo::{
-    AssetState, Body, Client, Conversion, ConversionJobStatus, ConversionMode,
-    ConversionParameters, ConversionPreset, ConversionPresetSettings, ConvertedImage,
-    ImageConversion, ImageConversionJob, ImageFormat, NewConversionPreset,
+    AssetState, Body, Client, ColorProfile, Conversion, ConversionJobStatus, ConversionMetadata,
+    ConversionMode, ConversionParameters, ConversionPreset, ConversionPresetSettings,
+    ConvertedImage, ImageConversion, ImageConversionJob, ImageFormat, NewConversionPreset,
 };
 use serde::{Deserialize, Serialize};
 
@@ -135,18 +135,21 @@ pub enum MediaCommand {
     },
     /// Convert an image and save the result next to it
     #[command(
-        after_help = "Convert with one or more presets, or with parameters given here. The result is \
-        saved as <name>-<preset>.<format>, or <name>-converted.<format> without a preset.\n\n\
+        after_help = "Convert with one or more presets, or with the parameters given here: without \
+        --preset, the flags below and their defaults decide. The result is saved as \
+        <name>-<preset>.<format>, or <name>-converted.<format> without a preset.\n\n\
         Examples:\n  \
         occtoo media convert hero.jpg --preset web-large --preset thumbnail\n  \
         occtoo media convert hero.jpg --size 1200 --format webp --quality 80\n  \
-        occtoo media convert hero.png --size 800 --mode fill-background --padding 5 --background FFFFFF"
+        occtoo media convert hero.png --size 800 --mode fill-background --padding 5 --background FFFFFF\n  \
+        occtoo media convert packshot.png --mode fill-background --padding 10 --trim --format png \
+        --quality 100 --color-profile srgb"
     )]
     Convert {
         /// The image to convert
         file: PathBuf,
         /// Convert with this preset. Repeat it for several results
-        #[arg(long = "preset")]
+        #[arg(long = "preset", conflicts_with = "ParameterArgs")]
         presets: Vec<String>,
         #[command(flatten)]
         parameters: ParameterArgs,
@@ -164,7 +167,8 @@ pub enum MediaCommand {
 
 #[derive(Args)]
 pub struct ParameterArgs {
-    /// Longer side of the result in pixels, from 1 to 8000. Converts without a preset
+    /// Longer side of the canvas in pixels, from 1 to 8000. Optional with fit and
+    /// fill-background, where leaving it out keeps the image's size; needed with crop and auto
     #[arg(long)]
     size: Option<u32>,
     /// How the image is placed on the canvas
@@ -179,12 +183,28 @@ pub struct ParameterArgs {
     /// Quality of the result, from 1 to 100
     #[arg(long, default_value_t = 85)]
     quality: u32,
-    /// Padding on each side in percent, from 0 to 49. Needed with --mode fill-background
+    /// Padding on each side, from 0 to 100 percent of the image's longer side. Needed with
+    /// --mode fill-background
     #[arg(long)]
     padding: Option<u32>,
     /// Colour behind transparent areas and padding, as six hex digits: FFFFFF
     #[arg(long)]
     background: Option<String>,
+    /// Scale up an image smaller than the canvas. Needs --size
+    #[arg(long)]
+    enlarge: bool,
+    /// Cut away edges that are transparent or exactly the colour of the top-left pixel
+    #[arg(long)]
+    trim: bool,
+    /// Fail when the result's shorter side would be under this many pixels, from 1 to 8000
+    #[arg(long)]
+    minimum_size: Option<u32>,
+    /// Which metadata of the original the result keeps
+    #[arg(long, value_enum, default_value = "copyright")]
+    metadata: MetadataArg,
+    /// Which colour profile the result embeds. Its pixels are sRGB either way
+    #[arg(long, value_enum, default_value = "none")]
+    color_profile: ColorProfileArg,
 }
 
 #[derive(Subcommand)]
@@ -205,19 +225,22 @@ pub enum PresetsCommand {
     },
     /// Create a conversion preset: answer prompts in a terminal, or give JSON through --file or
     /// stdin
-    #[command(
-        after_help = "JSON input (description, paddingPercent and background are optional):\n  \
+    #[command(after_help = "JSON input:\n  \
         {\n    \
           \"id\": \"web-large\", \"displayName\": \"Web large\", \
           \"description\": \"Product pages\",\n    \
           \"parameters\": {\"mode\": \"Fit\", \"targetSize\": 1600, \"aspectRatio\": \"4:3\",\n                   \
           \"outputFormat\": \"Webp\", \"quality\": 85}\n  \
         }\n\n\
-        Modes: Fit, FillBackground (needs paddingPercent), Crop, Auto\n\
-        Formats: Jpg, Png, Webp\n\n\
+        Optional: description; in parameters targetSize (with Fit and FillBackground), aspectRatio \
+        (with Fit), paddingPercent, background, enlarge, trim, minimumSize, metadata and \
+        colorProfile.\n\n\
+        Modes: Fit, FillBackground (needs paddingPercent), Crop and Auto (need targetSize)\n\
+        Formats: Jpg, Png, Webp\n\
+        Metadata: Copyright, None\n\
+        Colour profiles: None, Srgb\n\n\
         Examples:\n  \
-        occtoo media presets create --file preset.json"
-    )]
+        occtoo media presets create --file preset.json")]
     Create {
         /// Read the preset from this JSON file
         #[arg(long, short)]
@@ -273,6 +296,22 @@ pub enum FormatArg {
     Jpg,
     Png,
     Webp,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum MetadataArg {
+    /// Keep the copyright and author fields
+    Copyright,
+    /// Keep no metadata
+    None,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum ColorProfileArg {
+    /// Embed no profile
+    None,
+    /// Embed an sRGB profile
+    Srgb,
 }
 
 #[derive(Deserialize)]
@@ -343,7 +382,7 @@ pub async fn run(command: MediaCommand, endpoints: &Endpoints) -> Result<()> {
             out,
             output,
         } => {
-            let conversions = conversions(presets, &parameters)?;
+            let conversions = conversions(presets, &parameters);
             convert(endpoints, &file, conversions, out.as_deref(), output).await
         }
         MediaCommand::Presets(command) => presets(command, endpoints).await,
@@ -400,46 +439,46 @@ async fn delete(endpoints: &Endpoints, source_id: &str, keys: &[String], yes: bo
     Ok(())
 }
 
-/// What to convert with, each under the name its result is saved by.
-fn conversions(
-    presets: Vec<String>,
-    arguments: &ParameterArgs,
-) -> Result<Vec<(String, Conversion)>> {
-    match (presets.is_empty(), arguments.size) {
-        (false, Some(_)) => bail!("pass --preset or --size, not both"),
-        (true, None) => bail!(
-            "say how to convert: --preset <ID> (see `occtoo media presets list`), or --size <PIXELS>"
-        ),
-        (false, None) => Ok(presets
+/// What to convert with, each under the name its result is saved by: the presets, or the
+/// parameters when there are none.
+fn conversions(presets: Vec<String>, arguments: &ParameterArgs) -> Vec<(String, Conversion)> {
+    if !presets.is_empty() {
+        return presets
             .into_iter()
             .map(|preset| (preset.clone(), Conversion::Preset(preset)))
-            .collect()),
-        (true, Some(target_size)) => {
-            let parameters = ConversionParameters {
-                mode: match arguments.mode {
-                    ModeArg::Fit => ConversionMode::Fit,
-                    ModeArg::FillBackground => ConversionMode::FillBackground,
-                    ModeArg::Crop => ConversionMode::Crop,
-                    ModeArg::Auto => ConversionMode::Auto,
-                },
-                target_size,
-                aspect_ratio: arguments.ratio.clone(),
-                padding_percent: arguments.padding,
-                background: arguments.background.clone(),
-                output_format: match arguments.format {
-                    FormatArg::Jpg => ImageFormat::Jpg,
-                    FormatArg::Png => ImageFormat::Png,
-                    FormatArg::Webp => ImageFormat::Webp,
-                },
-                quality: arguments.quality,
-                other: serde_json::Map::new(),
-            };
-            Ok(vec![(
-                "converted".to_owned(),
-                Conversion::Parameters(parameters),
-            )])
-        }
+            .collect();
     }
+    let parameters = ConversionParameters {
+        mode: match arguments.mode {
+            ModeArg::Fit => ConversionMode::Fit,
+            ModeArg::FillBackground => ConversionMode::FillBackground,
+            ModeArg::Crop => ConversionMode::Crop,
+            ModeArg::Auto => ConversionMode::Auto,
+        },
+        target_size: arguments.size,
+        aspect_ratio: Some(arguments.ratio.clone()),
+        padding_percent: arguments.padding,
+        background: arguments.background.clone(),
+        output_format: match arguments.format {
+            FormatArg::Jpg => ImageFormat::Jpg,
+            FormatArg::Png => ImageFormat::Png,
+            FormatArg::Webp => ImageFormat::Webp,
+        },
+        quality: arguments.quality,
+        enlarge: arguments.enlarge,
+        trim: arguments.trim,
+        minimum_size: arguments.minimum_size,
+        metadata: match arguments.metadata {
+            MetadataArg::Copyright => ConversionMetadata::Copyright,
+            MetadataArg::None => ConversionMetadata::None,
+        },
+        color_profile: match arguments.color_profile {
+            ColorProfileArg::None => ColorProfile::None,
+            ColorProfileArg::Srgb => ColorProfile::Srgb,
+        },
+        other: serde_json::Map::new(),
+    };
+    vec![("converted".to_owned(), Conversion::Parameters(parameters))]
 }
 
 /// The file name of a result: the name of the original, what it was converted with, and the
@@ -644,13 +683,19 @@ async fn presets(command: PresetsCommand, endpoints: &Endpoints) -> Result<()> {
     }
 }
 
-/// Rejects a misspelled mode, format or field before it is sent.
+/// Rejects a misspelled mode, format, metadata, colour profile or field before it is sent.
 fn known(parameters: ConversionParameters) -> Result<ConversionParameters> {
     if parameters.mode == ConversionMode::Unknown {
         bail!("unknown mode: use Fit, FillBackground, Crop or Auto");
     }
     if parameters.output_format == ImageFormat::Unknown {
         bail!("unknown output format: use Jpg, Png or Webp");
+    }
+    if parameters.metadata == ConversionMetadata::Unknown {
+        bail!("unknown metadata: use Copyright or None");
+    }
+    if parameters.color_profile == ColorProfile::Unknown {
+        bail!("unknown colour profile: use None or Srgb");
     }
     if !parameters.other.is_empty() {
         let fields = parameters
@@ -718,26 +763,37 @@ fn prompt_parameters(current: Option<&ConversionParameters>) -> Result<Conversio
         )
         .initial_value(current.map_or(ConversionMode::Fit, |current| current.mode))
         .interact()?;
-    let target_size: u32 = cliclack::input("Longer side in pixels (1 to 8000)")
-        .default_input(
-            &current
-                .map_or(1600, |current| current.target_size)
-                .to_string(),
-        )
-        .interact()?;
+    let current_size = current.and_then(|current| current.target_size);
+    let target_size = match mode {
+        ConversionMode::Fit | ConversionMode::FillBackground => prompt_optional_number(
+            "Longer side in pixels (1 to 8000, empty keeps the image's size)",
+            current_size,
+        )?,
+        _ => Some(
+            cliclack::input("Longer side in pixels (1 to 8000)")
+                .default_input(&current_size.unwrap_or(1600).to_string())
+                .interact()?,
+        ),
+    };
     let aspect_ratio: String = cliclack::input("Canvas as width:height")
-        .default_input(current.map_or("1:1", |current| &current.aspect_ratio))
+        .default_input(
+            current
+                .and_then(|current| current.aspect_ratio.as_deref())
+                .unwrap_or("1:1"),
+        )
         .interact()?;
     let padding_percent = match mode {
         ConversionMode::FillBackground => Some(
-            cliclack::input("Padding on each side in percent (0 to 49)")
-                .default_input(
-                    &current
-                        .and_then(|current| current.padding_percent)
-                        .unwrap_or(5)
-                        .to_string(),
-                )
-                .interact()?,
+            cliclack::input(
+                "Padding on each side in percent of the image's longer side (0 to 100)",
+            )
+            .default_input(
+                &current
+                    .and_then(|current| current.padding_percent)
+                    .unwrap_or(5)
+                    .to_string(),
+            )
+            .interact()?,
         ),
         _ => None,
     };
@@ -749,6 +805,19 @@ fn prompt_parameters(current: Option<&ConversionParameters>) -> Result<Conversio
         )
         .required(false)
         .interact()?;
+    let trim = cliclack::confirm("Cut away edges that are transparent or the top-left colour?")
+        .initial_value(current.is_some_and(|current| current.trim))
+        .interact()?;
+    let enlarge = match target_size {
+        Some(_) => cliclack::confirm("Scale up an image smaller than the canvas?")
+            .initial_value(current.is_some_and(|current| current.enlarge))
+            .interact()?,
+        None => false,
+    };
+    let minimum_size = prompt_optional_number(
+        "Shortest side the result must have in pixels (1 to 8000, optional)",
+        current.and_then(|current| current.minimum_size),
+    )?;
     let output_format = cliclack::select("Output format")
         .item(ImageFormat::Webp, "Webp", "")
         .item(ImageFormat::Jpg, "Jpg", "")
@@ -758,18 +827,52 @@ fn prompt_parameters(current: Option<&ConversionParameters>) -> Result<Conversio
     let quality: u32 = cliclack::input("Quality (1 to 100)")
         .default_input(&current.map_or(85, |current| current.quality).to_string())
         .interact()?;
+    let metadata = cliclack::select("Metadata")
+        .item(
+            ConversionMetadata::Copyright,
+            "Copyright",
+            "keep the copyright and author fields",
+        )
+        .item(ConversionMetadata::None, "None", "keep no metadata")
+        .initial_value(current.map_or(ConversionMetadata::default(), |current| current.metadata))
+        .interact()?;
+    let color_profile = cliclack::select("Colour profile")
+        .item(ColorProfile::None, "None", "embed no profile")
+        .item(ColorProfile::Srgb, "Srgb", "embed an sRGB profile")
+        .initial_value(current.map_or(ColorProfile::default(), |current| current.color_profile))
+        .interact()?;
     Ok(ConversionParameters {
         mode,
         target_size,
-        aspect_ratio,
+        aspect_ratio: Some(aspect_ratio),
         padding_percent,
         background: Some(background).filter(|background| !background.is_empty()),
         output_format,
         quality,
+        enlarge,
+        trim,
+        minimum_size,
+        metadata,
+        color_profile,
         other: current
             .map(|current| current.other.clone())
             .unwrap_or_default(),
     })
+}
+
+/// Asks for a whole number, starting from the current one. Empty means none.
+fn prompt_optional_number(prompt: &str, current: Option<u32>) -> Result<Option<u32>> {
+    let answer: String = cliclack::input(prompt)
+        .default_input(&current.map(|number| number.to_string()).unwrap_or_default())
+        .required(false)
+        .validate(
+            |answer: &String| match answer.is_empty() || answer.parse::<u32>().is_ok() {
+                true => Ok(()),
+                false => Err("a whole number, or nothing"),
+            },
+        )
+        .interact()?;
+    Ok(answer.parse().ok())
 }
 
 fn print_preset(preset: &ConversionPreset, output: Option<Output>) -> Result<()> {
@@ -800,8 +903,12 @@ fn presets_table(presets: &[ConversionPreset]) -> Table {
             preset.display_name.clone(),
             preset.version.to_string(),
             format!("{:?}", preset.parameters.mode),
-            preset.parameters.target_size.to_string(),
-            preset.parameters.aspect_ratio.clone(),
+            preset
+                .parameters
+                .target_size
+                .map(|size| size.to_string())
+                .unwrap_or_default(),
+            preset.parameters.aspect_ratio.clone().unwrap_or_default(),
             format!("{:?}", preset.parameters.output_format),
             preset.parameters.quality.to_string(),
             short_time(&preset.updated_at),
@@ -814,33 +921,37 @@ fn presets_table(presets: &[ConversionPreset]) -> Table {
 mod tests {
     use super::*;
 
-    fn arguments(size: Option<u32>) -> ParameterArgs {
+    fn arguments() -> ParameterArgs {
         ParameterArgs {
-            size,
+            size: None,
             mode: ModeArg::Fit,
             ratio: "4:3".to_owned(),
             format: FormatArg::Webp,
             quality: 80,
             padding: None,
             background: None,
+            enlarge: false,
+            trim: false,
+            minimum_size: None,
+            metadata: MetadataArg::Copyright,
+            color_profile: ColorProfileArg::None,
         }
     }
 
     #[test]
     fn conversions_presets_are_named_after_their_id() {
-        let conversions = conversions(vec!["thumb".to_owned()], &arguments(None)).unwrap();
+        let conversions = conversions(vec!["thumb".to_owned()], &arguments());
         assert_eq!(conversions[0].0, "thumb");
     }
 
     #[test]
-    fn conversions_neither_preset_nor_size_is_rejected() {
-        let error = conversions(Vec::new(), &arguments(None)).unwrap_err();
-        assert!(error.to_string().contains("--preset"));
-    }
-
-    #[test]
-    fn conversions_preset_and_size_together_are_rejected() {
-        assert!(conversions(vec!["thumb".to_owned()], &arguments(Some(100))).is_err());
+    fn conversions_without_preset_converts_with_the_parameters() {
+        let conversions = conversions(Vec::new(), &arguments());
+        let [(name, Conversion::Parameters(parameters))] = conversions.as_slice() else {
+            panic!("expected one conversion with parameters");
+        };
+        assert_eq!(name, "converted");
+        assert_eq!(parameters.target_size, None);
     }
 
     #[test]

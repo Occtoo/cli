@@ -10,12 +10,17 @@ use crate::{Client, Error};
 pub struct ConversionParameters {
     /// How the image is placed on the canvas.
     pub mode: ConversionMode,
-    /// The longer side of the canvas in pixels, from 1 to 8000.
-    pub target_size: u32,
+    /// The longer side of the canvas in pixels, from 1 to 8000. `None` leaves the image at its
+    /// own size. Required with [`ConversionMode::Crop`] and [`ConversionMode::Auto`].
+    #[serde(default)]
+    pub target_size: Option<u32>,
     /// The canvas as `width:height`, each a whole number from 1 to 100, for example `4:3`.
-    pub aspect_ratio: String,
-    /// Padding on each side as a percentage of `target_size`, from 0 to 49. Required with
-    /// [`ConversionMode::FillBackground`], not allowed with the other modes.
+    /// Optional with [`ConversionMode::Fit`], where the API stores `1:1` when it's left out;
+    /// required with the other modes.
+    #[serde(default)]
+    pub aspect_ratio: Option<String>,
+    /// Padding on each side as a percentage of the image's longer side, from 0 to 100. Required
+    /// with [`ConversionMode::FillBackground`], not allowed with the other modes.
     #[serde(default)]
     pub padding_percent: Option<u32>,
     /// The colour behind transparent areas and padding, as six hex digits without `#`.
@@ -25,6 +30,24 @@ pub struct ConversionParameters {
     pub output_format: ImageFormat,
     /// The quality of the result, from 1 to 100.
     pub quality: u32,
+    /// Whether an image smaller than the canvas is scaled up. `true` needs `target_size`.
+    /// Defaults to `false`.
+    #[serde(default)]
+    pub enlarge: bool,
+    /// Whether edges that are fully transparent, or that exactly match the top-left pixel, are
+    /// cut away. Defaults to `false`.
+    #[serde(default)]
+    pub trim: bool,
+    /// The shorter side the result must at least have, in pixels, from 1 to 8000: the conversion
+    /// fails when it would be smaller. `None` doesn't check the size.
+    #[serde(default)]
+    pub minimum_size: Option<u32>,
+    /// Which metadata of the original the result keeps.
+    #[serde(default)]
+    pub metadata: ConversionMetadata,
+    /// Which colour profile the result embeds. Its pixels are sRGB either way.
+    #[serde(default)]
+    pub color_profile: ColorProfile,
     /// Fields the API sent that this version doesn't know, sent back as they are.
     #[serde(flatten)]
     pub other: serde_json::Map<String, serde_json::Value>,
@@ -56,6 +79,32 @@ pub enum ImageFormat {
     /// WebP.
     Webp,
     /// A format this version of the library does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Which metadata of the original a converted image keeps.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ConversionMetadata {
+    /// Only the copyright and author fields. The default.
+    #[default]
+    Copyright,
+    /// No metadata.
+    None,
+    /// A value this version of the library does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Which colour profile a converted image embeds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ColorProfile {
+    /// No profile; software that reads the image treats it as sRGB. The default.
+    #[default]
+    None,
+    /// An sRGB profile.
+    Srgb,
+    /// A profile this version of the library does not know.
     #[serde(other)]
     Unknown,
 }

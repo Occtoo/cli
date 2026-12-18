@@ -454,6 +454,158 @@ fn media_convert_failed_job_reports_its_error() {
 }
 
 #[test]
+fn media_convert_parameters_sends_the_new_settings() {
+    let server = MockServer::start();
+    let image = photos("convert_parameters").join("hero.jpg");
+    server.mock(|when, then| {
+        when.method(POST).path("/v1/image-conversions");
+        then.status(201).json_body(json!({
+            "id": "c1",
+            "uploadUrl": server.url("/originals/hero.jpg"),
+            "uploadExpiresAt": "2026-11-20T13:30:00+00:00",
+            "maxFileSize": 1000
+        }));
+    });
+    server.mock(|when, then| {
+        when.method(PUT).path("/originals/hero.jpg");
+        then.status(201);
+    });
+    server.mock(|when, then| {
+        when.method(GET).path("/v1/image-conversions/jobs/j1");
+        then.status(200).json_body(job(
+            "Completed",
+            json!({
+                "url": server.url("/results/hero.webp"),
+                "expiresAt": "2026-11-20T13:30:00+00:00",
+                "filename": "hero.webp",
+                "contentType": "image/webp",
+                "size": 4
+            }),
+            Value::Null,
+        ));
+    });
+    server.mock(|when, then| {
+        when.method(GET).path("/results/hero.webp");
+        then.status(200).body("WEBP");
+    });
+    let converted = server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/image-conversions/c1/convert")
+            .json_body(json!({ "parameters": {
+                "mode": "FillBackground",
+                "targetSize": null,
+                "aspectRatio": "1:1",
+                "paddingPercent": 10,
+                "background": null,
+                "outputFormat": "Webp",
+                "quality": 85,
+                "enlarge": false,
+                "trim": true,
+                "minimumSize": 1200,
+                "metadata": "None",
+                "colorProfile": "Srgb"
+            }}));
+        then.status(202)
+            .json_body(job("Queued", Value::Null, Value::Null));
+    });
+
+    let output = occtoo(
+        &server,
+        &[
+            "media",
+            "convert",
+            image.to_str().unwrap(),
+            "--mode",
+            "fill-background",
+            "--padding",
+            "10",
+            "--trim",
+            "--minimum-size",
+            "1200",
+            "--metadata",
+            "none",
+            "--color-profile",
+            "srgb",
+        ],
+    );
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    converted.assert();
+    let result = image.with_file_name("hero-converted.webp");
+    assert_eq!(std::fs::read_to_string(&result).unwrap(), "WEBP");
+}
+
+#[test]
+fn media_convert_preset_with_a_parameter_flag_is_rejected() {
+    let server = MockServer::start();
+    let image = photos("convert_preset_and_flag").join("hero.jpg");
+
+    let output = occtoo(
+        &server,
+        &[
+            "media",
+            "convert",
+            image.to_str().unwrap(),
+            "--preset",
+            "thumb",
+            "--trim",
+        ],
+    );
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("cannot be used with"), "{stderr}");
+}
+
+#[test]
+fn media_presets_show_reads_a_preset_without_target_size() {
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.method(GET).path("/v1/conversion-presets/packshot");
+        then.status(200).json_body(json!({
+            "id": "packshot",
+            "displayName": "Packshot",
+            "description": null,
+            "version": 1,
+            "parameters": {
+                "mode": "FillBackground",
+                "targetSize": null,
+                "aspectRatio": "1:1",
+                "paddingPercent": 10,
+                "background": null,
+                "outputFormat": "Png",
+                "quality": 100,
+                "enlarge": false,
+                "trim": true,
+                "minimumSize": 1200,
+                "metadata": "Copyright",
+                "colorProfile": "Srgb"
+            },
+            "createdAt": "2026-12-01T10:00:00+00:00",
+            "updatedAt": "2026-12-01T10:00:00+00:00"
+        }));
+    });
+
+    let json = occtoo(
+        &server,
+        &["media", "presets", "show", "packshot", "--output", "json"],
+    );
+    let table = occtoo(&server, &["media", "presets", "show", "packshot"]);
+
+    let preset = stdout_json(&json);
+    assert_eq!(preset["parameters"]["targetSize"], Value::Null);
+    assert_eq!(preset["parameters"]["trim"], json!(true));
+    assert_eq!(preset["parameters"]["colorProfile"], "Srgb");
+    let stdout = String::from_utf8_lossy(&table.stdout);
+    assert!(table.status.success(), "{stdout}");
+    assert!(stdout.contains("FillBackground"), "{stdout}");
+}
+
+#[test]
 fn media_presets_edit_keeps_settings_it_does_not_know() {
     let server = MockServer::start();
     let parameters = json!({
@@ -464,7 +616,12 @@ fn media_presets_edit_keeps_settings_it_does_not_know() {
         "background": null,
         "outputFormat": "Webp",
         "quality": 85,
-        "trim": true
+        "enlarge": false,
+        "trim": false,
+        "minimumSize": null,
+        "metadata": "Copyright",
+        "colorProfile": "None",
+        "sharpen": true
     });
     let preset = |name: &str| {
         json!({
@@ -494,7 +651,7 @@ fn media_presets_edit_keeps_settings_it_does_not_know() {
     );
 
     replaced.assert();
-    assert_eq!(stdout_json(&output)["parameters"]["trim"], json!(true));
+    assert_eq!(stdout_json(&output)["parameters"]["sharpen"], json!(true));
 }
 
 fn fit_parameters() -> Value {
@@ -505,7 +662,12 @@ fn fit_parameters() -> Value {
         "paddingPercent": null,
         "background": null,
         "outputFormat": "Webp",
-        "quality": 85
+        "quality": 85,
+        "enlarge": false,
+        "trim": false,
+        "minimumSize": null,
+        "metadata": "Copyright",
+        "colorProfile": "None"
     })
 }
 
