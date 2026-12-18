@@ -488,6 +488,107 @@ fn media_presets_edit_keeps_settings_it_does_not_know() {
     assert_eq!(stdout_json(&output)["parameters"]["trim"], json!(true));
 }
 
+fn fit_parameters() -> Value {
+    json!({
+        "mode": "Fit",
+        "targetSize": 1600,
+        "aspectRatio": "1:1",
+        "paddingPercent": null,
+        "background": null,
+        "outputFormat": "Webp",
+        "quality": 85
+    })
+}
+
+fn web_large(name: &str, description: &str) -> Value {
+    json!({
+        "id": "web-large",
+        "displayName": name,
+        "description": description,
+        "version": 1,
+        "parameters": fit_parameters(),
+        "createdAt": "2026-12-01T10:00:00+00:00",
+        "updatedAt": "2026-12-01T10:00:00+00:00"
+    })
+}
+
+#[test]
+fn media_presets_edit_keeps_the_description() {
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.method(GET).path("/v1/conversion-presets/web-large");
+        then.status(200)
+            .json_body(web_large("Web", "Product pages"));
+    });
+    let replaced = server.mock(|when, then| {
+        when.method(PUT)
+            .path("/v1/conversion-presets/web-large")
+            .json_body(json!({
+                "displayName": "Web large",
+                "description": "Product pages",
+                "parameters": fit_parameters()
+            }));
+        then.status(200)
+            .json_body(web_large("Web large", "Product pages"));
+    });
+
+    let output = occtoo_piped(
+        &server,
+        &["media", "presets", "edit", "web-large", "--output", "json"],
+        r#"{"displayName": "Web large"}"#,
+    );
+
+    replaced.assert();
+    assert_eq!(stdout_json(&output)["description"], "Product pages");
+}
+
+#[test]
+fn media_presets_create_from_file_sends_the_description() {
+    let server = MockServer::start();
+    let created = server.mock(|when, then| {
+        when.method(POST)
+            .path("/v1/conversion-presets")
+            .json_body(json!({
+                "id": "web-large",
+                "displayName": "Web large",
+                "description": "Product pages",
+                "parameters": fit_parameters()
+            }));
+        then.status(201)
+            .json_body(web_large("Web large", "Product pages"));
+    });
+    let preset = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("preset_with_description.json");
+    std::fs::write(
+        &preset,
+        json!({
+            "id": "web-large",
+            "displayName": "Web large",
+            "description": "Product pages",
+            "parameters": fit_parameters()
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let output = occtoo(
+        &server,
+        &[
+            "media",
+            "presets",
+            "create",
+            "--file",
+            preset.to_str().unwrap(),
+        ],
+    );
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    created.assert();
+}
+
 #[test]
 fn media_show_lists_a_key_without_an_asset_as_not_found() {
     let server = MockServer::start();

@@ -206,9 +206,9 @@ pub enum PresetsCommand {
     /// Create a conversion preset: answer prompts in a terminal, or give JSON through --file or
     /// stdin
     #[command(
-        after_help = "JSON input (paddingPercent and background are optional):\n  \
+        after_help = "JSON input (description, paddingPercent and background are optional):\n  \
         {\n    \
-          \"id\": \"web-large\", \"displayName\": \"Web large\",\n    \
+          \"id\": \"web-large\", \"displayName\": \"Web large\", \"description\": \"Product pages\",\n    \
           \"parameters\": {\"mode\": \"Fit\", \"targetSize\": 1600, \"aspectRatio\": \"4:3\",\n                   \
           \"outputFormat\": \"Webp\", \"quality\": 85}\n  \
         }\n\n\
@@ -227,9 +227,9 @@ pub enum PresetsCommand {
     },
     /// Change a conversion preset: prompts in a terminal, or JSON through --file or stdin
     #[command(
-        after_help = "JSON input, both fields optional. A field left out stays as it is; parameters, when \
+        after_help = "JSON input, every field optional. A field left out stays as it is; parameters, when \
         given, replace all current parameters:\n  \
-        {\"displayName\": \"Web large\", \"parameters\": {\"mode\": \"Fit\", \"targetSize\": 2000, \
+        {\"displayName\": \"Web large\", \"description\": \"Product pages\", \"parameters\":{\"mode\": \"Fit\", \"targetSize\": 2000, \
         \"aspectRatio\": \"4:3\", \"outputFormat\": \"Webp\", \"quality\": 85}}\n\n\
         Examples:\n  \
         echo '{\"displayName\": \"Web XL\"}' | occtoo media presets edit web-large"
@@ -277,6 +277,7 @@ pub enum FormatArg {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PresetChanges {
     display_name: Option<String>,
+    description: Option<String>,
     parameters: Option<ConversionParameters>,
 }
 
@@ -614,6 +615,7 @@ async fn presets(command: PresetsCommand, endpoints: &Endpoints) -> Result<()> {
             let settings = match from_json {
                 Some(changes) => ConversionPresetSettings {
                     display_name: changes.display_name.unwrap_or(current.display_name),
+                    description: changes.description.or(current.description),
                     parameters: changes
                         .parameters
                         .map(known)
@@ -666,6 +668,7 @@ fn prompt_preset() -> Result<NewConversionPreset> {
     Ok(NewConversionPreset {
         id,
         display_name,
+        description: prompt_description(None)?,
         parameters: prompt_parameters(None)?,
     })
 }
@@ -677,8 +680,18 @@ fn prompt_changes(current: &ConversionPreset) -> Result<ConversionPresetSettings
         .interact()?;
     Ok(ConversionPresetSettings {
         display_name,
+        description: prompt_description(current.description.as_deref())?,
         parameters: prompt_parameters(Some(&current.parameters))?,
     })
+}
+
+/// Asks for a description, starting from the current one. Empty means none.
+fn prompt_description(current: Option<&str>) -> Result<Option<String>> {
+    let description: String = cliclack::input("Description (optional)")
+        .default_input(current.unwrap_or_default())
+        .required(false)
+        .interact()?;
+    Ok(Some(description).filter(|description| !description.is_empty()))
 }
 
 /// Asks for conversion parameters, starting from the current ones when there are any.

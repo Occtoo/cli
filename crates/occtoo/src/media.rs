@@ -68,6 +68,9 @@ pub struct ConversionPreset {
     pub id: String,
     /// Display name.
     pub display_name: String,
+    /// What the preset is for, as free text of at most 500 characters. `None` when it has none.
+    #[serde(default)]
+    pub description: Option<String>,
     /// Goes up by one every time the parameters change.
     pub version: u32,
     /// How the preset converts.
@@ -86,16 +89,23 @@ pub struct NewConversionPreset {
     pub id: String,
     /// Display name, 2 to 50 characters.
     pub display_name: String,
+    /// What the preset is for, as free text of at most 500 characters. Optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// How the preset converts.
     pub parameters: ConversionParameters,
 }
 
-/// The name and parameters of a conversion preset. Replaces what is there.
+/// The name, description and parameters of a conversion preset. Replaces what is there.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConversionPresetSettings {
     /// Display name, 2 to 50 characters.
     pub display_name: String,
+    /// What the preset is for, as free text of at most 500 characters. Replaces the current
+    /// one; `None` clears it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// How the preset converts.
     pub parameters: ConversionParameters,
 }
@@ -246,7 +256,7 @@ impl Client {
         .await
     }
 
-    /// Replaces the name and parameters of a conversion preset.
+    /// Replaces the name, description and parameters of a conversion preset.
     pub async fn replace_conversion_preset(
         &self,
         id: &str,
