@@ -766,7 +766,8 @@ fn prompt_parameters(current: Option<&ConversionParameters>) -> Result<Conversio
     let current_size = current.and_then(|current| current.target_size);
     let target_size = match mode {
         ConversionMode::Fit | ConversionMode::FillBackground => prompt_optional_number(
-            "Longer side in pixels (1 to 8000, empty keeps the image's size)",
+            "Longer side in pixels (1 to 8000)",
+            "keep the image's size",
             current_size,
         )?,
         _ => Some(
@@ -815,7 +816,8 @@ fn prompt_parameters(current: Option<&ConversionParameters>) -> Result<Conversio
         None => false,
     };
     let minimum_size = prompt_optional_number(
-        "Shortest side the result must have in pixels (1 to 8000, optional)",
+        "Shortest side the result must have in pixels (1 to 8000)",
+        "skip the check",
         current.and_then(|current| current.minimum_size),
     )?;
     let output_format = cliclack::select("Output format")
@@ -860,19 +862,41 @@ fn prompt_parameters(current: Option<&ConversionParameters>) -> Result<Conversio
     })
 }
 
-/// Asks for a whole number, starting from the current one. Empty means none.
-fn prompt_optional_number(prompt: &str, current: Option<u32>) -> Result<Option<u32>> {
-    let answer: String = cliclack::input(prompt)
-        .default_input(&current.map(|number| number.to_string()).unwrap_or_default())
-        .required(false)
-        .validate(
-            |answer: &String| match answer.is_empty() || answer.parse::<u32>().is_ok() {
-                true => Ok(()),
-                false => Err("a whole number, or nothing"),
-            },
-        )
-        .interact()?;
-    Ok(answer.parse().ok())
+/// What to do with the current value of an optional setting.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Change {
+    Keep,
+    Replace,
+    Clear,
+}
+
+/// Asks for an optional whole number. With a current one, the user first keeps, replaces or
+/// clears it; when typing, empty means none. `none` says what none does.
+fn prompt_optional_number(prompt: &str, none: &str, current: Option<u32>) -> Result<Option<u32>> {
+    let change = match current {
+        Some(current) => cliclack::select(prompt)
+            .item(Change::Keep, current, "keep it")
+            .item(Change::Replace, "Another value", "")
+            .item(Change::Clear, "None", none)
+            .interact()?,
+        None => Change::Replace,
+    };
+    match change {
+        Change::Keep => Ok(current),
+        Change::Clear => Ok(None),
+        Change::Replace => {
+            let answer: String = cliclack::input(format!("{prompt}, empty to {none}"))
+                .required(false)
+                .validate(|answer: &String| {
+                    match answer.is_empty() || answer.parse::<u32>().is_ok() {
+                        true => Ok(()),
+                        false => Err("a whole number, or nothing"),
+                    }
+                })
+                .interact()?;
+            Ok(answer.parse().ok())
+        }
+    }
 }
 
 fn print_preset(preset: &ConversionPreset, output: Option<Output>) -> Result<()> {
