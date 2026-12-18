@@ -60,8 +60,9 @@ pub use managed_tags::{
     ManagedTagValueFilter, ManagedTagValueSettings, NewManagedTag, NewManagedTagValue, TagText,
 };
 pub use media::{
-    Conversion, ConversionMode, ConversionParameters, ConversionPreset, ConversionPresetSettings,
-    ConvertedImage, ImageConversion, ImageFormat, NewConversionPreset,
+    Conversion, ConversionJobStatus, ConversionMode, ConversionParameters, ConversionPreset,
+    ConversionPresetSettings, ConvertedImage, ImageConversion, ImageConversionJob, ImageFormat,
+    NewConversionPreset,
 };
 pub use relations::{
     NewRelationDefinition, RelationChanges, RelationDefinition, RelationFilter, RelationMatch,

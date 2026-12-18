@@ -1,12 +1,14 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Subcommand, ValueEnum};
 use comfy_table::Table;
 use occtoo::{
-    AssetState, Body, Client, Conversion, ConversionMode, ConversionParameters, ConversionPreset,
-    ConversionPresetSettings, ImageConversion, ImageFormat, NewConversionPreset,
+    AssetState, Body, Client, Conversion, ConversionJobStatus, ConversionMode,
+    ConversionParameters, ConversionPreset, ConversionPresetSettings, ConvertedImage,
+    ImageConversion, ImageConversionJob, ImageFormat, NewConversionPreset,
 };
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +24,7 @@ mod upload;
 const KEY_BATCH: usize = 50;
 const PICK_LIMIT: usize = 500;
 const PICK_ROWS: usize = 15;
+const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Subcommand)]
 pub enum MediaCommand {
@@ -514,7 +517,8 @@ async fn convert_each(
     send_file(client, file, &conversion.upload_url).await?;
     let mut saved: Vec<Saved> = Vec::new();
     for (name, how) in conversions {
-        let converted = client.convert_image(&conversion.id, how).await?;
+        let job = client.convert_image(&conversion.id, how).await?;
+        let converted = finished(client, job, name).await?;
         let path = folder.join(result_name(file, name, &converted.filename));
         save(client.download(&converted.url).await?, &path).await?;
         saved.push(Saved {
@@ -525,6 +529,43 @@ async fn convert_each(
         });
     }
     Ok(saved)
+}
+
+/// Waits until a conversion job ends and returns the converted image. `name` is what the
+/// conversion's result is saved by.
+async fn finished(
+    client: &Client,
+    queued: ImageConversionJob,
+    name: &str,
+) -> Result<ConvertedImage> {
+    let id = queued.id.clone();
+    if let Some(outcome) = outcome(queued, name) {
+        return outcome;
+    }
+    loop {
+        tokio::time::sleep(POLL_INTERVAL).await;
+        if let Some(outcome) = outcome(client.conversion_job(&id).await?, name) {
+            return outcome;
+        }
+    }
+}
+
+/// The converted image of a completed job or the error of a failed one, or `None` while the job
+/// has not ended.
+fn outcome(job: ImageConversionJob, name: &str) -> Option<Result<ConvertedImage>> {
+    match job.status {
+        ConversionJobStatus::Completed => Some(
+            job.result
+                .with_context(|| format!("conversion `{name}` finished but returned no result")),
+        ),
+        ConversionJobStatus::Failed => Some(Err(anyhow!(
+            "conversion `{name}` failed: {}",
+            job.error.as_deref().unwrap_or("no reason given")
+        ))),
+        ConversionJobStatus::Queued
+        | ConversionJobStatus::Running
+        | ConversionJobStatus::Unknown => None,
+    }
 }
 
 async fn presets(command: PresetsCommand, endpoints: &Endpoints) -> Result<()> {

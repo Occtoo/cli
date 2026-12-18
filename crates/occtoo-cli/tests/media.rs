@@ -294,6 +294,18 @@ fn media_upload_without_destination_or_terminal_names_the_flag() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("--to <SOURCE>"));
 }
 
+/// A conversion job `j1` with this status, result and error.
+fn job(status: &str, result: Value, error: Value) -> Value {
+    json!({
+        "id": "j1",
+        "status": status,
+        "position": null,
+        "queuedAt": "2026-11-20T12:30:00+00:00",
+        "result": result,
+        "error": error
+    })
+}
+
 #[test]
 fn media_convert_preset_saves_the_result_next_to_the_image() {
     let server = MockServer::start();
@@ -321,13 +333,22 @@ fn media_convert_preset_saves_the_result_next_to_the_image() {
         when.method(POST)
             .path("/v1/image-conversions/c1/convert")
             .json_body(json!({ "preset": "thumb" }));
-        then.status(200).json_body(json!({
-            "url": server.url("/results/hero.webp"),
-            "expiresAt": "2026-11-20T13:30:00+00:00",
-            "filename": "hero.webp",
-            "contentType": "image/webp",
-            "size": 4
-        }));
+        then.status(202)
+            .json_body(job("Queued", Value::Null, Value::Null));
+    });
+    let read = server.mock(|when, then| {
+        when.method(GET).path("/v1/image-conversions/jobs/j1");
+        then.status(200).json_body(job(
+            "Completed",
+            json!({
+                "url": server.url("/results/hero.webp"),
+                "expiresAt": "2026-11-20T13:30:00+00:00",
+                "filename": "hero.webp",
+                "contentType": "image/webp",
+                "size": 4
+            }),
+            Value::Null,
+        ));
     });
     server.mock(|when, then| {
         when.method(GET).path("/results/hero.webp");
@@ -353,11 +374,57 @@ fn media_convert_preset_saves_the_result_next_to_the_image() {
     );
     sent.assert();
     converted.assert();
+    read.assert();
     assert_eq!(std::fs::read_to_string(&result).unwrap(), "WEBP");
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).trim(),
         result.to_str().unwrap()
     );
+}
+
+#[test]
+fn media_convert_failed_job_reports_its_error() {
+    let server = MockServer::start();
+    let image = photos("convert_failed").join("hero.jpg");
+    server.mock(|when, then| {
+        when.method(POST).path("/v1/image-conversions");
+        then.status(201).json_body(json!({
+            "id": "c1",
+            "uploadUrl": server.url("/originals/hero.jpg"),
+            "uploadExpiresAt": "2026-11-20T13:30:00+00:00",
+            "maxFileSize": 1000
+        }));
+    });
+    server.mock(|when, then| {
+        when.method(PUT).path("/originals/hero.jpg");
+        then.status(201);
+    });
+    server.mock(|when, then| {
+        when.method(POST).path("/v1/image-conversions/c1/convert");
+        then.status(202).json_body(job(
+            "Failed",
+            Value::Null,
+            json!("The uploaded file can't be converted."),
+        ));
+    });
+
+    let output = occtoo(
+        &server,
+        &[
+            "media",
+            "convert",
+            image.to_str().unwrap(),
+            "--preset",
+            "thumb",
+        ],
+    );
+
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("The uploaded file can't be converted.")
+    );
+    assert!(output.stdout.is_empty());
+    assert!(!image.with_file_name("hero-thumb.webp").exists());
 }
 
 #[test]
