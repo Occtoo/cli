@@ -418,7 +418,12 @@ fn media_convert_failed_job_reports_its_error() {
     });
     server.mock(|when, then| {
         when.method(POST).path("/v1/image-conversions/c1/convert");
-        then.status(202).json_body(job(
+        then.status(202)
+            .json_body(job("Queued", Value::Null, Value::Null));
+    });
+    let read = server.mock(|when, then| {
+        when.method(GET).path("/v1/image-conversions/jobs/j1");
+        then.status(200).json_body(job(
             "Failed",
             Value::Null,
             json!("The uploaded file can't be converted."),
@@ -437,8 +442,12 @@ fn media_convert_failed_job_reports_its_error() {
     );
 
     assert!(!output.status.success());
+    read.assert();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("conversion `thumb` failed"), "{stderr}");
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("The uploaded file can't be converted.")
+        stderr.contains("The uploaded file can't be converted."),
+        "{stderr}"
     );
     assert!(output.stdout.is_empty());
     assert!(!image.with_file_name("hero-thumb.webp").exists());
