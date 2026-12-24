@@ -11,6 +11,7 @@ mod commands {
     pub mod media;
     pub mod relations;
     pub mod segments;
+    pub mod selections;
     pub mod sources;
 }
 mod credentials;
@@ -96,6 +97,9 @@ enum Command {
     /// Manage the segments of a card: named selections of its entries
     #[command(subcommand)]
     Segments(commands::segments::SegmentsCommand),
+    /// Manage selections: saved descriptions of cards, their properties and related cards
+    #[command(subcommand)]
+    Selections(commands::selections::SelectionsCommand),
     /// Create, change and look at sources
     #[command(subcommand)]
     Sources(commands::sources::SourcesCommand),
@@ -139,6 +143,7 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Media(command) => commands::media::run(command, &cli.endpoints).await,
         Command::Relations(command) => commands::relations::run(command, &cli.endpoints).await,
         Command::Segments(command) => commands::segments::run(command, &cli.endpoints).await,
+        Command::Selections(command) => commands::selections::run(command, &cli.endpoints).await,
         Command::Sources(command) => commands::sources::run(command, &cli.endpoints).await,
         Command::Whoami { output } => commands::auth::whoami(&cli.endpoints, output).await,
         Command::Completions { shell } => {
