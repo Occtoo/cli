@@ -271,6 +271,23 @@ occtoo segments delete products summer             # asks first; --yes in a scri
 
 A segment takes only a part of the predicate language; `occtoo segments create --help` lists it.
 
+## Selections
+
+A selection is a saved description of content: the cards of one card definition, some of their
+properties, the segments that limit them and the related cards that come with them.
+
+```bash
+occtoo selections list --name webshop
+occtoo selections show webshopProducts             # its properties, segments and related cards
+occtoo selections create                           # prompts: pick a card and its properties
+occtoo selections create --file selection.json     # segments and related cards are JSON only
+occtoo selections edit webshopProducts             # prompts, or JSON through --file or stdin
+occtoo selections delete webshopProducts           # asks first; --yes in a script
+```
+
+`content` in the JSON of `edit` replaces the whole content. `occtoo selections create --help` shows
+the JSON.
+
 ## Relations
 
 A relation links the cards of two card definitions: a source card is related to the target cards

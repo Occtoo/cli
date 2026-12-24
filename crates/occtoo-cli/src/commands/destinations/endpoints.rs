@@ -1,18 +1,15 @@
 use anyhow::{Context, Result};
 use comfy_table::Table;
 use occtoo::{
-    CardDefinition, Client, DestinationEndpoint, EndpointChanges, EndpointContent,
-    EndpointProperty, NewEndpoint,
+    Client, DestinationEndpoint, EndpointChanges, EndpointContent, EndpointProperty, NewEndpoint,
 };
 
 use super::{EndpointsCommand, details_table, version_number};
 use crate::Endpoints;
 use crate::commands::auth;
-use crate::commands::cards::definitions::pick_card;
+use crate::commands::cards::definitions::{pick_card, pick_properties};
 use crate::input::{confirmed, json_input};
 use crate::output::{Output, print_json, table};
-
-const PICK_ROWS: usize = 15;
 
 pub(super) async fn run(command: EndpointsCommand, endpoints: &Endpoints) -> Result<()> {
     let client = auth::client(endpoints).await?;
@@ -152,13 +149,14 @@ async fn prompt_endpoint(client: &Client) -> Result<NewEndpoint> {
         .interact()?;
     let name: String = cliclack::input("Name").default_input(&id).interact()?;
     let card = pick_card(client, "Card whose entries it returns (type to filter)").await?;
+    let all = card.properties.iter().map(|property| property.id.clone());
+    let picked = pick_properties(&card, all.collect(), true)?;
     let empty = EndpointContent {
-        card_id: card.id.clone(),
+        card_id: card.id,
         properties: Vec::new(),
         segments: None,
         relations: None,
     };
-    let picked = pick_properties(&card, &empty, true)?;
     Ok(NewEndpoint {
         id,
         name,
@@ -175,40 +173,18 @@ async fn prompt_changes(client: &Client, current: &DestinationEndpoint) -> Resul
         .card_definition(&content.card_id)
         .await
         .with_context(|| format!("could not read the card `{}`", content.card_id))?;
-    let picked = pick_properties(&card, content, false)?;
+    let returned = content
+        .properties
+        .iter()
+        .map(|property| property.id.clone())
+        .collect();
+    let picked = pick_properties(&card, returned, true)?;
     let changed = with_properties(content, &picked);
     Ok(EndpointChanges {
         name: None,
         description: None,
         content: Some(changed).filter(|changed| changed != content),
     })
-}
-
-/// Asks which properties of `card` to return. Those `content` returns are ticked, or all of
-/// them when `all` is set.
-fn pick_properties(
-    card: &CardDefinition,
-    content: &EndpointContent,
-    all: bool,
-) -> Result<Vec<String>> {
-    let returned = |id: &str| content.properties.iter().any(|property| property.id == id);
-    let ticked: Vec<String> = card
-        .properties
-        .iter()
-        .map(|property| property.id.clone())
-        .filter(|id| all || returned(id))
-        .collect();
-    Ok(card
-        .properties
-        .iter()
-        .fold(
-            cliclack::multiselect("Properties it returns (space to select, type to filter)"),
-            |select, property| select.item(property.id.clone(), &property.id, property.kind),
-        )
-        .initial_values(ticked)
-        .filter_mode()
-        .max_rows(PICK_ROWS)
-        .interact()?)
 }
 
 /// `content` returning the properties `ids`. A property it returned before keeps its alias and

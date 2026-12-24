@@ -194,6 +194,28 @@ pub(in crate::commands) async fn pick_card(
     Ok(client.card_definition(&id).await?)
 }
 
+/// Asks which properties of `card` to return, with those of `ticked` that it has ticked. At least
+/// one has to be picked when `required` is set.
+pub(in crate::commands) fn pick_properties(
+    card: &CardDefinition,
+    ticked: Vec<String>,
+    required: bool,
+) -> Result<Vec<String>> {
+    let has = |id: &String| card.properties.iter().any(|property| property.id == *id);
+    Ok(card
+        .properties
+        .iter()
+        .fold(
+            cliclack::multiselect("Properties it returns (space to select, type to filter)"),
+            |select, property| select.item(property.id.clone(), &property.id, property.kind),
+        )
+        .initial_values(ticked.into_iter().filter(has).collect())
+        .required(required)
+        .filter_mode()
+        .max_rows(PICK_ROWS)
+        .interact()?)
+}
+
 /// Asks for a card definition that takes its properties from one source.
 async fn prompt_card(client: &Client) -> Result<NewCardDefinition> {
     cliclack::intro("Create a card definition")?;

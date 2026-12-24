@@ -20,6 +20,7 @@ mod managed_tags;
 mod media;
 mod relations;
 mod segments;
+mod selections;
 mod sources;
 
 pub use applications::{
@@ -71,6 +72,10 @@ pub use relations::{
 pub use reqwest::Body;
 pub use segments::{
     NewSegment, Segment, SegmentChanges, SegmentFilter, SegmentStatus, SegmentType,
+};
+pub use selections::{
+    NewSelection, Selection, SelectionContent, SelectionDirection, SelectionFilter, SelectionOrder,
+    SelectionOrderDirection, SelectionRelated, SelectionSegments, SelectionSettings,
 };
 pub use sources::{
     EntryValue, IngestReceipt, NamedProperty, NewFolder, NewSource, PropertyDefinition,
